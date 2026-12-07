@@ -1,25 +1,40 @@
-# MyPDF — Local-First PDF Toolkit & Library
+# MyPDF (PdfLovesMe) — Local-First PDF Toolkit & Library
 
-A local-first cross-platform **Flutter** app (Android, iOS, Windows Desktop, Web) paired with a **Python FastAPI** backend, **MongoDB Atlas** metadata store (with automatic local JSON fallback), and an optional **Media Hosting API** uploader for saving PDFs to the cloud when requested. No sign-in or login required.
+A local-first cross-platform **Flutter** app (Android, iOS, Windows Desktop, Web) paired with a **Python FastAPI** backend (deployable on **Vercel** or locally), **MongoDB Atlas** metadata store (with automatic local JSON fallback), and direct **Media Hosting API** cloud uploads (up to **20 MB**, bypassing Vercel's 4.5 MB request limit). No sign-in or login required.
 
-## Architecture
+---
 
-- **Backend (`backend/`)**: FastAPI + PyMuPDF (`fitz`) + `pypdf` + `Pillow` + `Motor` (MongoDB Atlas).
-  - Works offline out of the box using `storage/files/` and `storage/library.json`.
-  - Switches to **MongoDB Atlas** automatically when `MONGODB_ATLAS_URL` is set in `backend/.env`.
-  - Uploads PDFs to your **Media Hosting API** only when you click **Save to Cloud (Media API)** on a document.
-  - Optional local binaries (`ocrmypdf` + `tesseract` for OCR, `libreoffice`/`soffice` for Office → PDF) are auto-detected via `/api/capabilities`.
-- **Frontend (`frontend/`)**: Flutter 3 Material 3 app with 3 tabs:
-  - **Library**: Search, tag, view pages, download/share, or upload to your Media Hosting API.
-  - **PDF Studio**: Merge, Split/Extract, Organize Pages (reorder/rotate/delete), Compress, Protect/Unlock (AES-256), Watermark, Sign PDF (interactive signature pad), Images → PDF, Text → PDF, Extract Text, OCR PDF, and Office → PDF.
-  - **Settings**: Configure backend URL, inspect engine capabilities, and set/override Media Hosting API URL & Key.
+## Features
+
+### Visual Studios & Export Options
+- **Image-to-PDF Studio**: Numbered image grid, Camera/Gallery picker, tap-to-edit **Rotate** & **Live Filters** (`Original`, `Docs`, `Image`, `Super`, `Enhanced`), White Margins, Compression, Page Size (`A4`, `Letter`, `Legal`, `Fit`), Orientation (`Auto`, `Portrait`, `Landscape`), Preview & Convert.
+- **Visual Merge PDFs**: Numbered PDF cards with rendered page-1 thumbnails, page counts, reorder, reverse, delete, and `+ Add PDFs`.
+- **Visual Split / Extract**: Tap-to-select page thumbnail grid with `All / Clear` selection.
+- **Visual Page Organizer**: Drag/move, rotate `90°`, duplicate, delete, reverse order, and tap-to-zoom preview on any PDF or Library document.
+- **Universal Export Options Sheet**: Every PDF tool finishes with **Rename PDF before sharing**, optional **AES-256 Password**, **Compression** (`None`, `Low`, `Medium`, `High`), **Page Size**, **PREVIEW**, **SAVE / SHARE**, **Upload Cloud**, and **Save Library**.
+
+### 30+ PDF Tools (PDF Studio)
+- **Organize**: Merge PDFs, Split / Extract, Burst PDF → ZIP, Organize Pages, N-Up (`2` or `4` pages per sheet).
+- **Edit & Sign**: Sign PDF (draw & place signature), Fill PDF Forms (AcroForm + flatten), Watermark, Page Numbers, Header & Footer, Crop Margins, Resize Pages, Compress PDF, Grayscale PDF, Dark Mode PDF (invert colors), Flatten PDF, Repair / Clean PDF.
+- **Security & Privacy**: Protect PDF (AES-256), Unlock PDF, Redact Text (permanent black-out), Edit / Strip Metadata.
+- **Convert & Extract**: Camera Scan → PDF, Images → PDF, PDF → Images (ZIP), Markdown / HTML / Text → PDF, Extract Text / Markdown / HTML, **On-Device OCR** (Google ML Kit on Android/iOS, or local `ocrmypdf`), Office → PDF (local LibreOffice).
+- **Inspect**: Compare 2 PDFs (text diff), Inspect Structure (page sizes, rotation, encryption, metadata).
+
+### Convenience & Offline-First
+- **Starred & Most Used / Recents Quick-Launch Widget**: Star (`★`) any tool and launch your pinned or most-used tools in 1 tap from Library or PDF Studio.
+- **On-Device OCR (Install / Uninstall)**: Runs offline on Android/iOS via Google ML Kit; can be enabled/uninstalled in **Settings & Models**.
+- **Offline PDF Cache**: Caches downloaded PDFs on-device for offline viewing/sharing, with cache size & **Clear** button in Settings.
+- **Open With / Share to MyPDF**: Open or share PDFs directly from WhatsApp, Gmail, or Files into MyPDF.
+- **Paperless-ngx-Style Library**: Search, tag filter chips, edit title/tags/notes, page viewer with pinch-to-zoom & text extraction, and 1-tap **Save to Cloud** (auto-compresses PDFs over 20 MB).
+
+---
 
 ## 1. Run the Python Backend Locally
 
 ```powershell
 cd backend
 copy .env.example .env
-# (Optional) Edit .env to add MONGODB_ATLAS_URL and MEDIA_HOSTING_API_KEY
+# (Optional) Edit .env to add MONGODB_ATLAS_URL
 .\.venv\Scripts\python.exe run.py
 ```
 
@@ -31,35 +46,31 @@ cd backend
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
+---
+
 ## 2. Deploy the Python Backend on Vercel
 
-The `backend/` folder is pre-configured for **Vercel Serverless Python** (`backend/vercel.json` + `backend/api/index.py`, automatic `/tmp/mypdf_storage` when `VERCEL=1`, and `cloud_url` fallback when `/tmp` is cold-started):
+The `backend/` directory is pre-configured for **Vercel Serverless Python** ([vercel.json](backend/vercel.json) + [api/index.py](backend/api/index.py)):
 
-```powershell
-cd backend
-vercel --prod
-```
+1. Import the GitHub repo in Vercel and set **Root Directory** to `backend`.
+2. Set **Environment Variables**:
+   - `MONGODB_ATLAS_URL` — your MongoDB Atlas connection string
+   - `MONGODB_DB_NAME` — `mypdf`
+   - `MEDIA_HOSTING_API_URL` — your Media Hosting `/api/upload` URL
+   - `MEDIA_HOSTING_API_KEY` — your `X-API-Key`
+3. Deploy. Make sure **Vercel Authentication / Deployment Protection** is disabled so the mobile app can reach the API.
 
-In your Vercel Project **Environment Variables**, set:
-- `MONGODB_ATLAS_URL` = your MongoDB Atlas connection string (required on Vercel for persistent document metadata)
-- `MONGODB_DB_NAME` = `mypdf`
-- `MEDIA_HOSTING_API_URL` = `https://media-hosting.dhyeyp254.workers.dev/api/upload`
-- `MEDIA_HOSTING_API_KEY` = your API key (`X-API-Key`)
+> **Note:** Files larger than `3.8 MB` (up to `20 MB`) are uploaded directly from the Flutter app to the Media Hosting API and registered via `/api/documents/register-cloud`, bypassing Vercel's `4.5 MB` serverless payload limit.
 
-> **Note on Vercel limits:** Vercel serverless functions have a 4.5 MB request/response payload limit, and `/tmp` is ephemeral. Use **Save to Cloud (Media API)** so PDFs are stored on your Media Hosting worker and automatically fetched back on cold starts. Also note that `ocrmypdf` and `libreoffice` require a local/Docker host and are not available inside Vercel's Python runtime.
+---
 
-Then in the Flutter app's **Settings** tab, set **Backend URL** to your deployed Vercel URL (e.g., `https://your-mypdf-backend.vercel.app`).
-
-## 2. Run the Flutter Frontend
-
-> Note: Flutter SDK is required to build/run the frontend (`flutter --version`).
+## 3. Build & Run the Flutter App
 
 ```powershell
 cd frontend
-flutter create .   # generates android/, ios/, windows/, web/ runner folders if not present
 flutter pub get
-flutter run        # or: flutter run -d windows / -d chrome
+flutter run                 # or: flutter run -d windows / -d chrome
+flutter build apk --release # outputs build/app/outputs/flutter-apk/app-release.apk
 ```
 
-- On **Android Emulator**, set Backend URL in Settings to `http://10.0.2.2:8000`.
-- On **Windows Desktop / Web**, use `http://127.0.0.1:8000`.
+A GitHub Actions workflow ([build-apk.yml](.github/workflows/build-apk.yml)) also builds `app-release.apk` automatically on pushes to `main`.
