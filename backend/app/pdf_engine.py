@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import difflib
+import html as html_lib
 import io
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,8 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import fitz  # PyMuPDF
-from PIL import Image
-from pypdf import PdfReader, PdfWriter
+from PIL import Image, ImageOps
 
 
 def get_capabilities() -> dict[str, bool]:
@@ -91,20 +93,24 @@ def render_page(pdf_bytes: bytes, page_number: int = 1, zoom: float = 1.5) -> by
         return pix.tobytes("png")
 
 
-def extract_text(pdf_bytes: bytes, page_number: int | None = None) -> dict[str, Any]:
+def extract_text(pdf_bytes: bytes, page_number: int | None = None, output_format: str = "text") -> dict[str, Any]:
+    fmt = "html" if output_format == "html" else "text"
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         if page_number is not None:
             if page_number < 1 or page_number > doc.page_count:
                 raise ValueError(f"Page {page_number} out of range (1..{doc.page_count}).")
-            text = doc.load_page(page_number - 1).get_text("text")
-            return {"page_count": doc.page_count, "pages": [{"page": page_number, "text": text}]}
+            text = doc.load_page(page_number - 1).get_text(fmt)
+            return {"page_count": doc.page_count, "pages": [{"page": page_number, "text": text}], "full_text": text}
 
         pages_text = []
         full_parts = []
         for idx in range(doc.page_count):
-            t = doc.load_page(idx).get_text("text")
+            t = doc.load_page(idx).get_text(fmt)
             pages_text.append({"page": idx + 1, "text": t})
-            full_parts.append(t)
+            if output_format == "markdown":
+                full_parts.append(f"## Page {idx + 1}\n\n{t.strip()}")
+            else:
+                full_parts.append(t)
         return {
             "page_count": doc.page_count,
             "full_text": "\n\n".join(full_parts),
@@ -126,10 +132,6 @@ def merge_pdfs(pdf_bytes_list: list[bytes]) -> bytes:
 
 
 def split_pdf(pdf_bytes: bytes, page_ranges: str | None = None, burst: bool = False) -> tuple[bytes, str]:
-    """
-    If burst=True, returns (zip_bytes, 'application/zip') with 1 PDF per page.
-    Otherwise extracts page_ranges into a single PDF and returns (pdf_bytes, 'application/pdf').
-    """
     with fitz.open(stream=pdf_bytes, filetype="pdf") as src:
         if burst:
             buf = io.BytesIO()
@@ -154,10 +156,7 @@ def split_pdf(pdf_bytes: bytes, page_ranges: str | None = None, burst: bool = Fa
 
 
 def organize_pages(pdf_bytes: bytes, operations: list[dict[str, int]]) -> bytes:
-    """
-    PDFArranger-style visual page organizer.
-    operations: list of {"page": 1-based page number, "rotate": 0|90|180|270}
-    """
+    """PDFArranger-style visual page organizer: reorder, duplicate, delete, rotate."""
     if not operations:
         raise ValueError("operations list cannot be empty.")
     with fitz.open(stream=pdf_bytes, filetype="pdf") as src:
@@ -178,18 +177,13 @@ def organize_pages(pdf_bytes: bytes, operations: list[dict[str, int]]) -> bytes:
 
 
 def compress_pdf(pdf_bytes: bytes, level: str = "medium") -> bytes:
-    """
-    Compress PDF using PyMuPDF stream deflation, garbage collection,
-    and optional image downsampling for medium/high compression.
-    """
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         if level in ("medium", "high"):
-            dpi = 120 if level == "medium" else 85
-            quality = 70 if level == "medium" else 50
+            dpi = 120 if level == "medium" else 80
+            quality = 70 if level == "medium" else 45
             try:
                 doc.rewrite_images(dpi_threshold=dpi + 30, dpi_target=dpi, quality=quality)
             except Exception:
-                # Fallback if rewrite_images is not supported on a specific PDF object
                 pass
         return doc.tobytes(garbage=4, deflate=True, clean=True)
 
@@ -250,6 +244,229 @@ def add_watermark(
         return doc.tobytes(garbage=3, deflate=True)
 
 
+def add_page_numbers(
+    pdf_bytes: bytes,
+    position: str = "bottom-center",
+    start_number: int = 1,
+    format_str: str = "Page {n} of {total}",
+    font_size: int = 11,
+) -> bytes:
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        total = doc.page_count
+        for i, page in enumerate(doc):
+            r = page.rect
+            label = format_str.replace("{n}", str(i + start_number)).replace("{total}", str(total + start_number - 1))
+            y0, y1 = (16, 38) if position.startswith("top") else (r.height - 36, r.height - 14)
+            align = fitz.TEXT_ALIGN_CENTER
+            if position.endswith("left"):
+                align = fitz.TEXT_ALIGN_LEFT
+            elif position.endswith("right"):
+                align = fitz.TEXT_ALIGN_RIGHT
+            box = fitz.Rect(36, y0, r.width - 36, y1)
+            page.insert_textbox(box, label, fontsize=font_size, color=(0.25, 0.25, 0.25), align=align)
+        return doc.tobytes(garbage=3, deflate=True)
+
+
+def add_header_footer(
+    pdf_bytes: bytes,
+    header: str = "",
+    footer: str = "",
+    font_size: int = 10,
+) -> bytes:
+    if not header.strip() and not footer.strip():
+        raise ValueError("Provide header or footer text.")
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for page in doc:
+            r = page.rect
+            if header.strip():
+                page.insert_textbox(
+                    fitz.Rect(36, 14, r.width - 36, 34),
+                    header.strip(),
+                    fontsize=font_size,
+                    color=(0.3, 0.3, 0.3),
+                    align=fitz.TEXT_ALIGN_CENTER,
+                )
+            if footer.strip():
+                page.insert_textbox(
+                    fitz.Rect(36, r.height - 34, r.width - 36, r.height - 14),
+                    footer.strip(),
+                    fontsize=font_size,
+                    color=(0.3, 0.3, 0.3),
+                    align=fitz.TEXT_ALIGN_CENTER,
+                )
+        return doc.tobytes(garbage=3, deflate=True)
+
+
+def crop_pdf(
+    pdf_bytes: bytes,
+    top_pct: float = 0.0,
+    bottom_pct: float = 0.0,
+    left_pct: float = 0.0,
+    right_pct: float = 0.0,
+) -> bytes:
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for page in doc:
+            r = page.rect
+            new_rect = fitz.Rect(
+                r.x0 + r.width * max(0.0, min(0.45, left_pct)),
+                r.y0 + r.height * max(0.0, min(0.45, top_pct)),
+                r.x1 - r.width * max(0.0, min(0.45, right_pct)),
+                r.y1 - r.height * max(0.0, min(0.45, bottom_pct)),
+            )
+            page.set_cropbox(new_rect)
+        return doc.tobytes(garbage=3, deflate=True)
+
+
+def resize_pdf(pdf_bytes: bytes, paper_size: str = "a4") -> bytes:
+    target_rect = fitz.paper_rect(paper_size.lower())
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as src:
+        out = fitz.open()
+        try:
+            for i in range(src.page_count):
+                new_page = out.new_page(width=target_rect.width, height=target_rect.height)
+                new_page.show_pdf_page(target_rect, src, i)
+            return out.tobytes(garbage=3, deflate=True)
+        finally:
+            out.close()
+
+
+def n_up_pdf(pdf_bytes: bytes, pages_per_sheet: int = 2) -> bytes:
+    if pages_per_sheet not in (2, 4):
+        raise ValueError("pages_per_sheet must be 2 or 4.")
+    a4 = fitz.paper_rect("a4")
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as src:
+        out = fitz.open()
+        try:
+            if pages_per_sheet == 2:
+                # Landscape A4 with 2 side-by-side pages
+                w, h = a4.height, a4.width
+                slots = [fitz.Rect(12, 12, w / 2 - 6, h - 12), fitz.Rect(w / 2 + 6, 12, w - 12, h - 12)]
+            else:
+                w, h = a4.width, a4.height
+                slots = [
+                    fitz.Rect(12, 12, w / 2 - 6, h / 2 - 6),
+                    fitz.Rect(w / 2 + 6, 12, w - 12, h / 2 - 6),
+                    fitz.Rect(12, h / 2 + 6, w / 2 - 6, h - 12),
+                    fitz.Rect(w / 2 + 6, h / 2 + 6, w - 12, h - 12),
+                ]
+            for start in range(0, src.page_count, pages_per_sheet):
+                sheet = out.new_page(width=w, height=h)
+                for offset, slot in enumerate(slots):
+                    idx = start + offset
+                    if idx < src.page_count:
+                        sheet.show_pdf_page(slot, src, idx)
+            return out.tobytes(garbage=3, deflate=True)
+        finally:
+            out.close()
+
+
+def grayscale_or_invert_pdf(pdf_bytes: bytes, invert: bool = False, dpi: int = 150) -> bytes:
+    """Convert PDF pages to grayscale or dark-mode inverted colors."""
+    zoom = max(72, min(250, dpi)) / 72.0
+    mat = fitz.Matrix(zoom, zoom)
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as src:
+        out = fitz.open()
+        try:
+            for page in src:
+                pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB if invert else fitz.csGRAY, alpha=False)
+                img = Image.frombytes("RGB" if invert else "L", [pix.width, pix.height], pix.samples)
+                if invert:
+                    img = ImageOps.invert(img)
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                new_p = out.new_page(width=page.rect.width, height=page.rect.height)
+                new_p.insert_image(new_p.rect, stream=buf.getvalue())
+            return out.tobytes(garbage=3, deflate=True)
+        finally:
+            out.close()
+
+
+def redact_pdf(pdf_bytes: bytes, terms: list[str]) -> dict[str, Any]:
+    clean_terms = [t.strip() for t in terms if t.strip()]
+    if not clean_terms:
+        raise ValueError("Provide at least one term to redact.")
+    redactions = 0
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for page in doc:
+            for term in clean_terms:
+                rects = page.search_for(term)
+                for r in rects:
+                    page.add_redact_annot(r, fill=(0, 0, 0))
+                    redactions += 1
+            if redactions:
+                page.apply_redactions()
+        return {"pdf_bytes": doc.tobytes(garbage=3, deflate=True), "redactions": redactions}
+
+
+def update_metadata(pdf_bytes: bytes, metadata: dict[str, str] | None = None, strip: bool = False) -> bytes:
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        if strip:
+            doc.set_metadata({})
+        elif metadata is not None:
+            current = doc.metadata or {}
+            for key in ("title", "author", "subject", "keywords", "creator", "producer"):
+                if key in metadata:
+                    current[key] = metadata[key]
+            doc.set_metadata(current)
+        return doc.tobytes(garbage=3, deflate=True)
+
+
+def flatten_pdf(pdf_bytes: bytes) -> bytes:
+    """Flatten form widgets and annotations into static page content."""
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        doc.bake(annots=True, widgets=True)
+        return doc.tobytes(garbage=3, deflate=True)
+
+
+def repair_pdf(pdf_bytes: bytes) -> bytes:
+    """Rebuild and clean PDF cross-reference table and streams."""
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        return doc.tobytes(garbage=4, deflate=True, clean=True)
+
+
+def compare_pdfs(pdf_a: bytes, pdf_b: bytes) -> dict[str, Any]:
+    a = extract_text(pdf_a)
+    b = extract_text(pdf_b)
+    lines_a = a["full_text"].splitlines()
+    lines_b = b["full_text"].splitlines()
+    diff = list(difflib.unified_diff(lines_a, lines_b, fromfile="PDF A", tofile="PDF B", lineterm=""))
+    return {
+        "pages_a": a["page_count"],
+        "pages_b": b["page_count"],
+        "diff_lines": diff[:500],
+        "diff_text": "\n".join(diff[:500]) if diff else "No text differences found.",
+    }
+
+
+def inspect_form_fields(pdf_bytes: bytes) -> list[dict[str, Any]]:
+    fields: list[dict[str, Any]] = []
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for page_idx, page in enumerate(doc):
+            for widget in page.widgets():
+                fields.append(
+                    {
+                        "page": page_idx + 1,
+                        "name": widget.field_name or f"field_{len(fields) + 1}",
+                        "type": widget.field_type_string,
+                        "value": widget.field_value or "",
+                    }
+                )
+    return fields
+
+
+def fill_form_fields(pdf_bytes: bytes, values: dict[str, str], flatten: bool = False) -> bytes:
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for page in doc:
+            for widget in page.widgets():
+                name = widget.field_name
+                if name and name in values:
+                    widget.field_value = values[name]
+                    widget.update()
+        if flatten:
+            doc.bake(annots=True, widgets=True)
+        return doc.tobytes(garbage=3, deflate=True)
+
+
 def sign_pdf(
     pdf_bytes: bytes,
     signature_png_bytes: bytes,
@@ -258,10 +475,6 @@ def sign_pdf(
     y_percent: float = 0.8,
     width_percent: float = 0.28,
 ) -> bytes:
-    """
-    DocuSeal-style signature embedding using normalized page coordinates (0.0 .. 1.0)
-    so Flutter mobile, desktop, and web previews map identically to PDF points.
-    """
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         if page_number < 1 or page_number > doc.page_count:
             raise ValueError(f"Page {page_number} out of range (1..{doc.page_count}).")
@@ -312,11 +525,38 @@ def pdf_to_images_zip(pdf_bytes: bytes, dpi: int = 150) -> bytes:
     return buf.getvalue()
 
 
-def html_or_text_to_pdf(content: str, is_html: bool = False) -> bytes:
-    """Convert HTML or plain text locally to PDF using PyMuPDF Story."""
-    html_body = content if is_html else f"<pre style='font-family: sans-serif; white-space: pre-wrap;'>{content}</pre>"
+def _simple_markdown_to_html(md: str) -> str:
+    lines = []
+    for raw_line in md.splitlines():
+        line = html_lib.escape(raw_line)
+        if line.startswith("### "):
+            lines.append(f"<h3>{line[4:]}</h3>")
+        elif line.startswith("## "):
+            lines.append(f"<h2>{line[3:]}</h2>")
+        elif line.startswith("# "):
+            lines.append(f"<h1>{line[2:]}</h1>")
+        elif line.startswith("- ") or line.startswith("* "):
+            lines.append(f"<p>&bull; {line[2:]}</p>")
+        elif line.strip() == "":
+            lines.append("<br/>")
+        else:
+            line = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", line)
+            line = re.sub(r"`(.+?)`", r"<code>\1</code>", line)
+            lines.append(f"<p>{line}</p>")
+    return "<html><body style='font-family: sans-serif;'>" + "\n".join(lines) + "</body></html>"
+
+
+def html_or_text_to_pdf(content: str, is_html: bool = False, is_markdown: bool = False) -> bytes:
+    if is_html:
+        html_body = content
+    elif is_markdown:
+        html_body = _simple_markdown_to_html(content)
+    else:
+        html_body = f"<pre style='font-family: sans-serif; white-space: pre-wrap;'>{html_lib.escape(content)}</pre>"
+
     story = fitz.Story(html=html_body)
-    writer = fitz.DocumentWriter(buf := io.BytesIO())
+    buf = io.BytesIO()
+    writer = fitz.DocumentWriter(buf)
     mediabox = fitz.paper_rect("a4")
     where = mediabox + (36, 36, -36, -36)
     more = True
@@ -330,10 +570,9 @@ def html_or_text_to_pdf(content: str, is_html: bool = False) -> bytes:
 
 
 def ocr_pdf(pdf_bytes: bytes, language: str = "eng") -> bytes:
-    """Run OCRmyPDF locally if installed."""
     if shutil.which("ocrmypdf") is None:
         raise RuntimeError(
-            "OCRmyPDF is not installed on this machine. Install 'ocrmypdf' and 'tesseract' to enable local OCR."
+            "OCRmyPDF is not installed on this host. Run the backend locally with 'ocrmypdf' and 'tesseract' installed for OCR."
         )
     with tempfile.TemporaryDirectory() as tmpdir:
         in_path = Path(tmpdir) / "input.pdf"
@@ -351,11 +590,10 @@ def ocr_pdf(pdf_bytes: bytes, language: str = "eng") -> bytes:
 
 
 def office_to_pdf(file_bytes: bytes, filename: str) -> bytes:
-    """Convert Office documents (.docx, .xlsx, .pptx, .odt) using local LibreOffice headless."""
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     if soffice is None:
         raise RuntimeError(
-            "LibreOffice is not installed on this machine. Install LibreOffice to convert Office files locally."
+            "LibreOffice is not installed on this host. Run the backend locally with LibreOffice installed to convert Office files."
         )
     with tempfile.TemporaryDirectory() as tmpdir:
         in_path = Path(tmpdir) / filename

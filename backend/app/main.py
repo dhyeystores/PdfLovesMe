@@ -58,6 +58,7 @@ class CloudUploadRequest(BaseModel):
 class TextToPdfRequest(BaseModel):
     content: str
     is_html: bool = False
+    is_markdown: bool = False
     filename: str = "document.pdf"
 
 
@@ -293,9 +294,14 @@ async def tool_render_page(
 async def tool_extract_text(
     file: Annotated[UploadFile, File(...)],
     page_number: Annotated[int | None, Form()] = None,
+    output_format: Annotated[str, Form()] = "text",
 ) -> dict[str, Any]:
     try:
-        return pdf_engine.extract_text(await file.read(), page_number=page_number)
+        return pdf_engine.extract_text(
+            await file.read(),
+            page_number=page_number,
+            output_format=output_format,
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -447,9 +453,181 @@ async def tool_pdf_to_images(
 @app.post("/api/tools/text-to-pdf")
 async def tool_text_to_pdf(payload: TextToPdfRequest) -> Response:
     try:
-        out = pdf_engine.html_or_text_to_pdf(payload.content, is_html=payload.is_html)
+        out = pdf_engine.html_or_text_to_pdf(
+            payload.content,
+            is_html=payload.is_html,
+            is_markdown=payload.is_markdown,
+        )
         name = payload.filename if payload.filename.endswith(".pdf") else f"{payload.filename}.pdf"
         return _pdf_response(out, name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/page-numbers")
+async def tool_page_numbers(
+    file: Annotated[UploadFile, File(...)],
+    position: Annotated[str, Form()] = "bottom-center",
+    start_number: Annotated[int, Form()] = 1,
+    format_str: Annotated[str, Form()] = "Page {n} of {total}",
+) -> Response:
+    try:
+        out = pdf_engine.add_page_numbers(
+            await file.read(),
+            position=position,
+            start_number=start_number,
+            format_str=format_str,
+        )
+        return _pdf_response(out, "numbered.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/header-footer")
+async def tool_header_footer(
+    file: Annotated[UploadFile, File(...)],
+    header: Annotated[str, Form()] = "",
+    footer: Annotated[str, Form()] = "",
+) -> Response:
+    try:
+        out = pdf_engine.add_header_footer(await file.read(), header=header, footer=footer)
+        return _pdf_response(out, "header_footer.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/crop")
+async def tool_crop(
+    file: Annotated[UploadFile, File(...)],
+    top_pct: Annotated[float, Form()] = 0.0,
+    bottom_pct: Annotated[float, Form()] = 0.0,
+    left_pct: Annotated[float, Form()] = 0.0,
+    right_pct: Annotated[float, Form()] = 0.0,
+) -> Response:
+    try:
+        out = pdf_engine.crop_pdf(
+            await file.read(),
+            top_pct=top_pct,
+            bottom_pct=bottom_pct,
+            left_pct=left_pct,
+            right_pct=right_pct,
+        )
+        return _pdf_response(out, "cropped.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/resize")
+async def tool_resize(
+    file: Annotated[UploadFile, File(...)],
+    paper_size: Annotated[str, Form()] = "a4",
+) -> Response:
+    try:
+        out = pdf_engine.resize_pdf(await file.read(), paper_size=paper_size)
+        return _pdf_response(out, f"resized_{paper_size}.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/n-up")
+async def tool_n_up(
+    file: Annotated[UploadFile, File(...)],
+    pages_per_sheet: Annotated[int, Form()] = 2,
+) -> Response:
+    try:
+        out = pdf_engine.n_up_pdf(await file.read(), pages_per_sheet=pages_per_sheet)
+        return _pdf_response(out, f"{pages_per_sheet}up.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/grayscale")
+async def tool_grayscale(
+    file: Annotated[UploadFile, File(...)],
+    invert: Annotated[bool, Form()] = False,
+) -> Response:
+    try:
+        out = pdf_engine.grayscale_or_invert_pdf(await file.read(), invert=invert)
+        return _pdf_response(out, "dark_mode.pdf" if invert else "grayscale.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/redact")
+async def tool_redact(
+    file: Annotated[UploadFile, File(...)],
+    terms: Annotated[str, Form(...)],
+) -> Response:
+    try:
+        term_list = [t.strip() for t in terms.split(",") if t.strip()]
+        result = pdf_engine.redact_pdf(await file.read(), term_list)
+        return _pdf_response(result["pdf_bytes"], "redacted.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/metadata")
+async def tool_metadata(
+    file: Annotated[UploadFile, File(...)],
+    strip: Annotated[bool, Form()] = False,
+    metadata_json: Annotated[str, Form()] = "{}",
+) -> Response:
+    try:
+        meta = json.loads(metadata_json) if metadata_json.strip() else {}
+        out = pdf_engine.update_metadata(await file.read(), metadata=meta, strip=strip)
+        return _pdf_response(out, "metadata_updated.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/flatten")
+async def tool_flatten(file: Annotated[UploadFile, File(...)]) -> Response:
+    try:
+        out = pdf_engine.flatten_pdf(await file.read())
+        return _pdf_response(out, "flattened.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/repair")
+async def tool_repair(file: Annotated[UploadFile, File(...)]) -> Response:
+    try:
+        out = pdf_engine.repair_pdf(await file.read())
+        return _pdf_response(out, "repaired.pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/compare")
+async def tool_compare(
+    file_a: Annotated[UploadFile, File(...)],
+    file_b: Annotated[UploadFile, File(...)],
+) -> dict[str, Any]:
+    try:
+        return pdf_engine.compare_pdfs(await file_a.read(), await file_b.read())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/forms/inspect")
+async def tool_forms_inspect(file: Annotated[UploadFile, File(...)]) -> dict[str, Any]:
+    try:
+        fields = pdf_engine.inspect_form_fields(await file.read())
+        return {"fields": fields}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/tools/forms/fill")
+async def tool_forms_fill(
+    file: Annotated[UploadFile, File(...)],
+    values_json: Annotated[str, Form(...)],
+    flatten: Annotated[bool, Form()] = False,
+) -> Response:
+    try:
+        values = json.loads(values_json)
+        out = pdf_engine.fill_form_fields(await file.read(), values=values, flatten=flatten)
+        return _pdf_response(out, "filled_form.pdf")
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

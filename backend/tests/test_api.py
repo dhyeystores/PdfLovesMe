@@ -196,3 +196,89 @@ def test_protect_unlock_watermark_sign_convert(client: TestClient):
     )
     assert extract_res.status_code == 200
     assert "Secure Page 1" in extract_res.json()["full_text"]
+
+
+def test_stirling_pdf_and_docuseal_tools(client: TestClient):
+    pdf = _make_sample_pdf(3, "Report")
+
+    pn = client.post(
+        "/api/tools/page-numbers",
+        files={"file": ("r.pdf", pdf, "application/pdf")},
+        data={"position": "bottom-center", "start_number": "1"},
+    )
+    assert pn.status_code == 200
+
+    hf = client.post(
+        "/api/tools/header-footer",
+        files={"file": ("r.pdf", pdf, "application/pdf")},
+        data={"header": "MyPDF Header", "footer": "Confidential"},
+    )
+    assert hf.status_code == 200
+
+    crop = client.post(
+        "/api/tools/crop",
+        files={"file": ("r.pdf", pdf, "application/pdf")},
+        data={"top_pct": "0.05", "bottom_pct": "0.05"},
+    )
+    assert crop.status_code == 200
+
+    resize = client.post(
+        "/api/tools/resize",
+        files={"file": ("r.pdf", pdf, "application/pdf")},
+        data={"paper_size": "letter"},
+    )
+    assert resize.status_code == 200
+
+    nup = client.post(
+        "/api/tools/n-up",
+        files={"file": ("r.pdf", pdf, "application/pdf")},
+        data={"pages_per_sheet": "2"},
+    )
+    assert nup.status_code == 200
+
+    gray = client.post(
+        "/api/tools/grayscale",
+        files={"file": ("r.pdf", pdf, "application/pdf")},
+        data={"invert": "true"},
+    )
+    assert gray.status_code == 200
+
+    redact = client.post(
+        "/api/tools/redact",
+        files={"file": ("r.pdf", pdf, "application/pdf")},
+        data={"terms": "Report"},
+    )
+    assert redact.status_code == 200
+
+    meta = client.post(
+        "/api/tools/metadata",
+        files={"file": ("r.pdf", pdf, "application/pdf")},
+        data={"strip": "false", "metadata_json": json.dumps({"title": "Updated", "author": "Dhyey"})},
+    )
+    assert meta.status_code == 200
+
+    flat = client.post("/api/tools/flatten", files={"file": ("r.pdf", pdf, "application/pdf")})
+    assert flat.status_code == 200
+
+    rep = client.post("/api/tools/repair", files={"file": ("r.pdf", pdf, "application/pdf")})
+    assert rep.status_code == 200
+
+    cmp_res = client.post(
+        "/api/tools/compare",
+        files=[
+            ("file_a", ("a.pdf", pdf, "application/pdf")),
+            ("file_b", ("b.pdf", _make_sample_pdf(2, "Other"), "application/pdf")),
+        ],
+    )
+    assert cmp_res.status_code == 200
+    assert "diff_text" in cmp_res.json()
+
+    forms = client.post("/api/tools/forms/inspect", files={"file": ("r.pdf", pdf, "application/pdf")})
+    assert forms.status_code == 200
+    assert isinstance(forms.json()["fields"], list)
+
+    md_pdf = client.post(
+        "/api/tools/text-to-pdf",
+        json={"content": "# Heading\n\n- Item 1\n- **Bold**", "is_markdown": True, "filename": "md.pdf"},
+    )
+    assert md_pdf.status_code == 200
