@@ -9,8 +9,9 @@ import 'organize_pages_screen.dart';
 
 class LibraryScreen extends StatefulWidget {
   final BackendApi api;
+  final VoidCallback? onOpenQuickWidget;
 
-  const LibraryScreen({super.key, required this.api});
+  const LibraryScreen({super.key, required this.api, this.onOpenQuickWidget});
 
   @override
   State<LibraryScreen> createState() => LibraryScreenState();
@@ -249,6 +250,12 @@ class LibraryScreenState extends State<LibraryScreen> {
               label: Text(_dbMode == 'mongodb_atlas' ? 'MongoDB Atlas' : 'Local JSON'),
             ),
           ),
+          if (widget.onOpenQuickWidget != null)
+            IconButton(
+              tooltip: 'Starred Quick Launch',
+              icon: const Icon(Icons.star_rounded),
+              onPressed: widget.onOpenQuickWidget,
+            ),
           IconButton(onPressed: refresh, icon: const Icon(Icons.refresh)),
         ],
       ),

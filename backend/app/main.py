@@ -490,6 +490,35 @@ async def tool_images_to_pdf(files: Annotated[list[UploadFile], File(...)]) -> R
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/tools/images-to-pdf-pro")
+async def tool_images_to_pdf_pro(
+    files: Annotated[list[UploadFile], File(...)],
+    options_json: Annotated[str, Form()] = "[]",
+    page_size: Annotated[str, Form()] = "a4",
+    orientation: Annotated[str, Form()] = "auto",
+    white_margins: Annotated[bool, Form()] = True,
+    compression: Annotated[str, Form()] = "low",
+    password: Annotated[str, Form()] = "",
+    filename: Annotated[str, Form()] = "images.pdf",
+) -> Response:
+    try:
+        imgs = [await f.read() for f in files]
+        opts = json.loads(options_json) if options_json.strip() else []
+        out = pdf_engine.images_to_pdf_pro(
+            imgs,
+            options=opts,
+            page_size=page_size,
+            orientation=orientation,
+            white_margins=white_margins,
+            compression=compression,
+            password=password,
+        )
+        safe_name = filename if filename.lower().endswith(".pdf") else f"{filename}.pdf"
+        return _pdf_response(out, safe_name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/tools/pdf-to-images")
 async def tool_pdf_to_images(
     file: Annotated[UploadFile, File(...)],

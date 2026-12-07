@@ -39,8 +39,21 @@ Future<void> showPdfResultSheet(
   required BackendApi api,
   VoidCallback? onSavedToLibrary,
 }) async {
+  final nameCtrl = TextEditingController(
+    text: filename.toLowerCase().endsWith('.pdf')
+        ? filename.substring(0, filename.length - 4)
+        : filename,
+  );
+
+  String resolvedName() {
+    final raw = nameCtrl.text.trim();
+    final base = raw.isEmpty ? 'document' : raw;
+    return base.toLowerCase().endsWith('.pdf') ? base : '$base.pdf';
+  }
+
   await showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     showDragHandle: true,
     builder: (ctx) {
       bool saving = false;
@@ -48,29 +61,44 @@ Future<void> showPdfResultSheet(
       return StatefulBuilder(
         builder: (ctx, setState) {
           return Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              8,
+              20,
+              MediaQuery.viewInsetsOf(ctx).bottom + 24,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Done: $filename',
-                  style: Theme.of(ctx).textTheme.titleMedium,
+                TextField(
+                  controller: nameCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Rename PDF before sharing / saving',
+                    prefixIcon: const Icon(Icons.edit_outlined),
+                    suffixText: '.pdf',
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.clear),
+                      onPressed: nameCtrl.clear,
+                    ),
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                  ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 6),
                 Text(
-                  '${(pdfBytes.length / 1024).toStringAsFixed(1)} KB',
+                  'Size: ${(pdfBytes.length / 1024).toStringAsFixed(1)} KB',
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
                 Row(
                   children: [
                     Expanded(
                       child: FilledButton.icon(
                         onPressed: () async {
-                          await Printing.sharePdf(bytes: pdfBytes, filename: filename);
+                          await Printing.sharePdf(bytes: pdfBytes, filename: resolvedName());
                         },
-                        icon: const Icon(Icons.download_rounded),
+                        icon: const Icon(Icons.share_rounded),
                         label: const Text('Save / Share'),
                       ),
                     ),
@@ -83,7 +111,7 @@ Future<void> showPdfResultSheet(
                                 setState(() => uploading = true);
                                 try {
                                   final doc = await api.saveDocument(
-                                    file: PickedFileBytes(name: filename, bytes: pdfBytes),
+                                    file: PickedFileBytes(name: resolvedName(), bytes: pdfBytes),
                                     forceDirectCloud: true,
                                   );
                                   onSavedToLibrary?.call();
@@ -134,13 +162,14 @@ Future<void> showPdfResultSheet(
                       : () async {
                           setState(() => saving = true);
                           try {
+                            final outName = resolvedName();
                             await api.saveDocument(
-                              file: PickedFileBytes(name: filename, bytes: pdfBytes),
+                              file: PickedFileBytes(name: outName, bytes: pdfBytes),
                             );
                             if (ctx.mounted) {
                               Navigator.pop(ctx);
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Saved "$filename" to library.')),
+                                SnackBar(content: Text('Saved "$outName" to library.')),
                               );
                             }
                             onSavedToLibrary?.call();

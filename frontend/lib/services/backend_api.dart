@@ -503,6 +503,32 @@ class BackendApi {
     return res.bodyBytes;
   }
 
+  Future<Uint8List> imagesToPdfPro(
+    List<PickedFileBytes> images, {
+    required List<Map<String, dynamic>> options,
+    String pageSize = 'a4',
+    String orientation = 'auto',
+    bool whiteMargins = true,
+    String compression = 'low',
+    String password = '',
+    String filename = 'images.pdf',
+  }) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/images-to-pdf-pro'));
+    for (final img in images) {
+      req.files.add(http.MultipartFile.fromBytes('files', img.bytes, filename: img.name));
+    }
+    req.fields['options_json'] = jsonEncode(options);
+    req.fields['page_size'] = pageSize;
+    req.fields['orientation'] = orientation;
+    req.fields['white_margins'] = whiteMargins.toString();
+    req.fields['compression'] = compression;
+    req.fields['password'] = password;
+    req.fields['filename'] = filename;
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
   Future<Uint8List> pdfToImagesZip(PickedFileBytes file, {int dpi = 150}) async {
     final req = http.MultipartRequest('POST', _uri('/api/tools/pdf-to-images'));
     req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));

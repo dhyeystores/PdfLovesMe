@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import fitz  # PyMuPDF
-from PIL import Image, ImageOps
+from PIL import Image, ImageEnhance, ImageOps
 
 
 def get_capabilities() -> dict[str, bool]:
@@ -543,6 +543,96 @@ def images_to_pdf(image_bytes_list: list[bytes]) -> bytes:
                 w, h = rgb.size
             page = out.new_page(width=w, height=h)
             page.insert_image(fitz.Rect(0, 0, w, h), stream=png_bytes)
+        return out.tobytes(garbage=3, deflate=True)
+    finally:
+        out.close()
+
+
+def images_to_pdf_pro(
+    images: list[bytes],
+    options: list[dict[str, Any]] | None = None,
+    page_size: str = "a4",
+    orientation: str = "auto",
+    white_margins: bool = True,
+    compression: str = "low",
+    password: str = "",
+) -> bytes:
+    """
+    Full-featured Images -> PDF matching mobile scanner/converter options:
+    - per-image rotate (0/90/180/270) & filter ('original', 'docs', 'image', 'super', 'enhanced')
+    - page_size ('a4', 'letter', 'legal', 'fit')
+    - orientation ('auto', 'portrait', 'landscape')
+    - white_margins (bool)
+    - compression ('none', 'low', 'medium', 'high')
+    - optional AES-256 password
+    """
+    if not images:
+        raise ValueError("Provide at least one image.")
+
+    opts = options or [{} for _ in images]
+    out = fitz.open()
+    try:
+        for idx, raw in enumerate(images):
+            opt = opts[idx] if idx < len(opts) else {}
+            rot = int(opt.get("rotate", 0)) % 360
+            flt = str(opt.get("filter", "original")).lower()
+
+            with Image.open(io.BytesIO(raw)) as im:
+                img = ImageOps.exif_transpose(im).convert("RGB")
+                if rot:
+                    # PIL rotate is counter-clockwise; negate for clockwise
+                    img = img.rotate(-rot, expand=True)
+
+                if flt == "docs":
+                    img = ImageOps.grayscale(img).convert("RGB")
+                    img = ImageEnhance.Contrast(img).enhance(1.65)
+                    img = ImageEnhance.Brightness(img).enhance(1.08)
+                elif flt == "enhanced":
+                    img = ImageEnhance.Contrast(img).enhance(1.25)
+                    img = ImageEnhance.Sharpness(img).enhance(1.4)
+                elif flt == "super":
+                    img = ImageEnhance.Contrast(img).enhance(1.45)
+                    img = ImageEnhance.Color(img).enhance(1.2)
+                    img = ImageEnhance.Sharpness(img).enhance(1.6)
+
+                iw, ih = img.size
+                q_map = {"none": 95, "low": 85, "medium": 68, "high": 45}
+                jpeg_q = q_map.get(compression.lower(), 85)
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=jpeg_q, optimize=True)
+                img_stream = buf.getvalue()
+
+            if page_size.lower() == "fit":
+                pw, ph = float(iw), float(ih)
+            else:
+                paper = fitz.paper_rect(page_size.lower())
+                pw, ph = paper.width, paper.height
+                is_img_landscape = iw > ih
+                if orientation == "landscape" or (orientation == "auto" and is_img_landscape):
+                    pw, ph = max(pw, ph), min(pw, ph)
+                elif orientation == "portrait":
+                    pw, ph = min(pw, ph), max(pw, ph)
+
+            margin = 24.0 if (white_margins and page_size.lower() != "fit") else 0.0
+            target_rect = fitz.Rect(margin, margin, pw - margin, ph - margin)
+            page = out.new_page(width=pw, height=ph)
+            page.insert_image(target_rect, stream=img_stream, keep_proportion=True)
+
+        if password:
+            perm = (
+                fitz.PDF_PERM_ACCESSIBILITY
+                | fitz.PDF_PERM_PRINT
+                | fitz.PDF_PERM_COPY
+                | fitz.PDF_PERM_ANNOTATE
+            )
+            return out.tobytes(
+                garbage=4,
+                deflate=True,
+                encryption=fitz.PDF_ENCRYPT_AES_256,
+                user_pw=password,
+                owner_pw=password,
+                permissions=perm,
+            )
         return out.tobytes(garbage=3, deflate=True)
     finally:
         out.close()

@@ -50,6 +50,7 @@ class _HomeShell extends StatefulWidget {
 class _HomeShellState extends State<_HomeShell> {
   final BackendApi _api = BackendApi();
   final GlobalKey<LibraryScreenState> _libraryKey = GlobalKey<LibraryScreenState>();
+  final GlobalKey<ToolsScreenState> _toolsKey = GlobalKey<ToolsScreenState>();
   StreamSubscription<List<SharedMediaFile>>? _intentSub;
   int _index = 0;
   bool _ready = false;
@@ -108,8 +109,13 @@ class _HomeShellState extends State<_HomeShell> {
     }
 
     final pages = [
-      LibraryScreen(key: _libraryKey, api: _api),
+      LibraryScreen(
+        key: _libraryKey,
+        api: _api,
+        onOpenQuickWidget: () => _toolsKey.currentState?.openStarredQuickWidget(),
+      ),
       ToolsScreen(
+        key: _toolsKey,
         api: _api,
         onLibraryChanged: () => _libraryKey.currentState?.refresh(),
       ),

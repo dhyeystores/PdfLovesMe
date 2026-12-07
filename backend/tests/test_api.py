@@ -310,3 +310,20 @@ def test_register_cloud_document(client: TestClient):
     assert doc["cloud_url"] == "https://media-hosting.dhyeyp254.workers.dev/large.pdf"
     del_res = client.delete(f"/api/documents/{doc['id']}")
     assert del_res.status_code == 200
+
+
+def test_images_to_pdf_pro(client: TestClient):
+    res = client.post(
+        "/api/tools/images-to-pdf-pro",
+        files=[("files", ("p1.png", _make_sample_png(), "image/png"))],
+        data={
+            "options_json": json.dumps([{"rotate": 90, "filter": "docs"}]),
+            "page_size": "a4",
+            "orientation": "auto",
+            "white_margins": "true",
+            "compression": "medium",
+            "filename": "scan.pdf",
+        },
+    )
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "application/pdf"

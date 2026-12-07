@@ -8,7 +8,9 @@ import 'package:signature/signature.dart';
 
 import '../services/backend_api.dart';
 import '../services/local_services.dart';
+import '../services/tool_prefs_service.dart';
 import '../utils/file_helpers.dart';
+import 'image_to_pdf_screen.dart';
 import 'organize_pages_screen.dart';
 
 class ToolsScreen extends StatefulWidget {
@@ -22,13 +24,105 @@ class ToolsScreen extends StatefulWidget {
   });
 
   @override
-  State<ToolsScreen> createState() => _ToolsScreenState();
+  State<ToolsScreen> createState() => ToolsScreenState();
 }
 
-class _ToolsScreenState extends State<ToolsScreen> {
+class ToolsScreenState extends State<ToolsScreen> {
   bool _busy = false;
   String _category = 'All';
   String _query = '';
+  Set<String> _starred = {};
+  List<String> _recents = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPrefs();
+  }
+
+  Future<void> _loadPrefs() async {
+    final starred = await ToolPrefsService.getStarred();
+    final recents = await ToolPrefsService.getMostUsedAndRecent();
+    if (!mounted) return;
+    setState(() {
+      _starred = starred;
+      _recents = recents;
+    });
+  }
+
+  Future<void> _launchTool(_ToolSpec tool) async {
+    await ToolPrefsService.recordUsage(tool.id);
+    await _loadPrefs();
+    tool.onTap();
+  }
+
+  Future<void> openStarredQuickWidget() async {
+    await _loadPrefs();
+    final tools = _buildTools();
+    final starredTools = tools.where((t) => _starred.contains(t.id)).toList();
+    final recentTools = _recents
+        .map((id) => tools.where((t) => t.id == id).firstOrNull)
+        .whereType<_ToolSpec>()
+        .toList();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Quick Launch Widget', style: Theme.of(ctx).textTheme.titleMedium),
+            const SizedBox(height: 10),
+            if (starredTools.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text('No starred tools yet. Tap ★ on any tool in PDF Studio to pin it here.'),
+              )
+            else ...[
+              const Text('★ Starred Tools', style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: starredTools
+                    .map((t) => ActionChip(
+                          avatar: Icon(t.icon, size: 18),
+                          label: Text(t.title),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _launchTool(t);
+                          },
+                        ))
+                    .toList(),
+              ),
+            ],
+            if (recentTools.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              const Text('🕒 Most Used & Recent', style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: recentTools
+                    .map((t) => ActionChip(
+                          avatar: Icon(t.icon, size: 18),
+                          label: Text(t.title),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _launchTool(t);
+                          },
+                        ))
+                    .toList(),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 
   Future<void> _runTool(Future<void> Function() action) async {
     setState(() => _busy = true);
@@ -566,11 +660,16 @@ class _ToolsScreenState extends State<ToolsScreen> {
 
   Future<void> _imagesToPdf() async {
     final images = await pickMultipleFiles(extensions: const ['png', 'jpg', 'jpeg', 'webp']);
-    if (images.isEmpty) return;
-    await _runTool(() async {
-      final out = await widget.api.imagesToPdf(images);
-      await _showResult(out, 'images.pdf');
-    });
+    if (images.isEmpty || !mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ImageToPdfScreen(
+          api: widget.api,
+          initialImages: images,
+          onLibraryChanged: widget.onLibraryChanged,
+        ),
+      ),
+    );
   }
 
   Future<void> _pdfToImages() async {
@@ -679,35 +778,19 @@ class _ToolsScreenState extends State<ToolsScreen> {
   }
 
   Future<void> _cameraScanToPdf() async {
-    final picker = ImagePicker();
-    final pages = <PickedFileBytes>[];
-
-    while (true) {
-      final photo = await picker.pickImage(source: ImageSource.camera, imageQuality: 85);
-      if (photo == null) break;
-      final bytes = await photo.readAsBytes();
-      pages.add(PickedFileBytes(name: photo.name, bytes: bytes));
-      if (!mounted) break;
-
-      final addMore = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Scanned ${pages.length} page(s)'),
-          content: const Text('Do you want to scan another page?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Finish & Create PDF')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Scan Next Page')),
-          ],
+    final photo = await ImagePicker().pickImage(source: ImageSource.camera, imageQuality: 85);
+    if (photo == null || !mounted) return;
+    final bytes = await photo.readAsBytes();
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ImageToPdfScreen(
+          api: widget.api,
+          initialImages: [PickedFileBytes(name: photo.name, bytes: bytes)],
+          onLibraryChanged: widget.onLibraryChanged,
         ),
-      );
-      if (addMore != true) break;
-    }
-
-    if (pages.isEmpty) return;
-    await _runTool(() async {
-      final out = await widget.api.imagesToPdf(pages);
-      await _showResult(out, 'scanned_document.pdf');
-    });
+      ),
+    );
   }
 
   Future<void> _ocrPdf() async {
@@ -857,9 +940,8 @@ class _ToolsScreenState extends State<ToolsScreen> {
     });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final allTools = [
+  List<_ToolSpec> _buildTools() {
+    return [
       _ToolSpec('Merge PDFs', 'Combine multiple PDFs', Icons.call_merge, 'Organize', _mergePdfs),
       _ToolSpec('Split / Extract', 'Extract page ranges', Icons.content_cut, 'Organize', () => _splitPdf()),
       _ToolSpec('Burst PDF → ZIP', 'Every page as a separate PDF', Icons.burst_mode_outlined, 'Organize', () => _splitPdf(burst: true)),
@@ -891,17 +973,43 @@ class _ToolsScreenState extends State<ToolsScreen> {
       _ToolSpec('Compare 2 PDFs', 'Text diff between two PDFs', Icons.compare_arrows, 'Inspect', _comparePdfs),
       _ToolSpec('Inspect Structure', 'Page sizes, rotation & metadata', Icons.info_outline, 'Inspect', _inspectPdf),
     ];
+  }
 
-    final categories = ['All', 'Organize', 'Edit & Sign', 'Security', 'Convert', 'Inspect'];
-    final filtered = allTools.where((t) {
-      final matchesCat = _category == 'All' || t.category == _category;
-      final q = _query.trim().toLowerCase();
-      final matchesQuery = q.isEmpty || t.title.toLowerCase().contains(q) || t.subtitle.toLowerCase().contains(q);
-      return matchesCat && matchesQuery;
-    }).toList();
+  @override
+  Widget build(BuildContext context) {
+    final allTools = _buildTools();
+    final starredTools = allTools.where((t) => _starred.contains(t.id)).toList();
+    final recentTools = _recents
+        .map((id) => allTools.where((t) => t.id == id).firstOrNull)
+        .whereType<_ToolSpec>()
+        .toList();
+
+    final categories = ['All', 'Starred', 'Recents', 'Organize', 'Edit & Sign', 'Security', 'Convert', 'Inspect'];
+    final List<_ToolSpec> filtered;
+    if (_category == 'Starred') {
+      filtered = starredTools;
+    } else if (_category == 'Recents') {
+      filtered = recentTools;
+    } else {
+      filtered = allTools.where((t) {
+        final matchesCat = _category == 'All' || t.category == _category;
+        final q = _query.trim().toLowerCase();
+        final matchesQuery = q.isEmpty || t.title.toLowerCase().contains(q) || t.subtitle.toLowerCase().contains(q);
+        return matchesCat && matchesQuery;
+      }).toList();
+    }
 
     return Scaffold(
-      appBar: AppBar(title: Text('PDF Studio (${allTools.length} Tools)')),
+      appBar: AppBar(
+        title: Text('PDF Studio (${allTools.length} Tools)'),
+        actions: [
+          IconButton(
+            tooltip: 'Quick Launch Starred Widget',
+            icon: const Icon(Icons.star_rounded),
+            onPressed: openStarredQuickWidget,
+          ),
+        ],
+      ),
       body: Stack(
         children: [
           Column(
@@ -918,6 +1026,39 @@ class _ToolsScreenState extends State<ToolsScreen> {
                   ),
                 ),
               ),
+              if (starredTools.isNotEmpty || recentTools.isNotEmpty)
+                SizedBox(
+                  height: 44,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    children: [
+                      ...starredTools.map(
+                        (t) => Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ActionChip(
+                            avatar: const Icon(Icons.star, size: 16, color: Colors.amber),
+                            label: Text(t.title),
+                            onPressed: _busy ? null : () => _launchTool(t),
+                          ),
+                        ),
+                      ),
+                      ...recentTools
+                          .where((t) => !_starred.contains(t.id))
+                          .take(4)
+                          .map(
+                            (t) => Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ActionChip(
+                                avatar: const Icon(Icons.history, size: 16),
+                                label: Text(t.title),
+                                onPressed: _busy ? null : () => _launchTool(t),
+                              ),
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
               SizedBox(
                 height: 44,
                 child: ListView(
@@ -942,23 +1083,43 @@ class _ToolsScreenState extends State<ToolsScreen> {
                     maxCrossAxisExtent: 210,
                     mainAxisSpacing: 12,
                     crossAxisSpacing: 12,
-                    childAspectRatio: 1.12,
+                    childAspectRatio: 1.08,
                   ),
                   itemCount: filtered.length,
                   itemBuilder: (ctx, i) {
                     final t = filtered[i];
+                    final isStarred = _starred.contains(t.id);
                     return Card(
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
-                        onTap: _busy ? null : t.onTap,
+                        onTap: _busy ? null : () => _launchTool(t),
                         child: Padding(
-                          padding: const EdgeInsets.all(14),
+                          padding: const EdgeInsets.all(12),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(t.icon, size: 26, color: Theme.of(ctx).colorScheme.primary),
-                              const SizedBox(height: 10),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Icon(t.icon, size: 26, color: Theme.of(ctx).colorScheme.primary),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(),
+                                    tooltip: isStarred ? 'Unstar' : 'Star for Quick Launch',
+                                    icon: Icon(
+                                      isStarred ? Icons.star_rounded : Icons.star_border_rounded,
+                                      color: isStarred ? Colors.amber : null,
+                                      size: 20,
+                                    ),
+                                    onPressed: () async {
+                                      final updated = await ToolPrefsService.toggleStar(t.id);
+                                      if (mounted) setState(() => _starred = updated);
+                                    },
+                                  ),
+                                ],
+                              ),
+                              const Spacer(),
                               Text(t.title, style: Theme.of(ctx).textTheme.titleSmall, maxLines: 1, overflow: TextOverflow.ellipsis),
                               const SizedBox(height: 4),
                               Text(
@@ -994,6 +1155,8 @@ class _ToolSpec {
   final IconData icon;
   final String category;
   final VoidCallback onTap;
+
+  String get id => title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_');
 
   _ToolSpec(this.title, this.subtitle, this.icon, this.category, this.onTap);
 }
