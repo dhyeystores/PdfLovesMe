@@ -9,31 +9,28 @@ import '../services/backend_api.dart';
 Future<PickedFileBytes?> pickSingleFile({
   List<String> extensions = const ['pdf'],
 }) async {
-  final result = await FilePicker.platform.pickFiles(
+  final file = await FilePicker.pickFile(
     type: FileType.custom,
     allowedExtensions: extensions,
-    withData: true,
   );
-  if (result == null || result.files.isEmpty) return null;
-  final f = result.files.first;
-  if (f.bytes == null) return null;
-  return PickedFileBytes(name: f.name, bytes: f.bytes!);
+  if (file == null) return null;
+  final bytes = await file.xFile.readAsBytes();
+  return PickedFileBytes(name: file.name, bytes: bytes);
 }
 
 Future<List<PickedFileBytes>> pickMultipleFiles({
   List<String> extensions = const ['pdf'],
 }) async {
-  final result = await FilePicker.platform.pickFiles(
-    allowMultiple: true,
+  final files = await FilePicker.pickFiles(
     type: FileType.custom,
     allowedExtensions: extensions,
-    withData: true,
   );
-  if (result == null) return const [];
-  return result.files
-      .where((f) => f.bytes != null)
-      .map((f) => PickedFileBytes(name: f.name, bytes: f.bytes!))
-      .toList();
+  final out = <PickedFileBytes>[];
+  for (final f in files) {
+    final bytes = await f.xFile.readAsBytes();
+    out.add(PickedFileBytes(name: f.name, bytes: bytes));
+  }
+  return out;
 }
 
 Future<void> showPdfResultSheet(
