@@ -282,3 +282,12 @@ def test_stirling_pdf_and_docuseal_tools(client: TestClient):
         json={"content": "# Heading\n\n- Item 1\n- **Bold**", "is_markdown": True, "filename": "md.pdf"},
     )
     assert md_pdf.status_code == 200
+
+
+def test_compress_to_max_bytes():
+    from app.pdf_engine import compress_to_max_bytes
+
+    pdf = _make_sample_pdf(2, "SizeCheck")
+    out, compressed = compress_to_max_bytes(pdf, max_bytes=20 * 1024 * 1024)
+    assert compressed is False
+    assert out == pdf

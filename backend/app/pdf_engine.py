@@ -188,6 +188,41 @@ def compress_pdf(pdf_bytes: bytes, level: str = "medium") -> bytes:
         return doc.tobytes(garbage=4, deflate=True, clean=True)
 
 
+def compress_to_max_bytes(pdf_bytes: bytes, max_bytes: int = 20 * 1024 * 1024) -> tuple[bytes, bool]:
+    """
+    Ensure PDF is under max_bytes (default 20 MB).
+    Returns (resulting_bytes, was_compressed).
+    """
+    if len(pdf_bytes) <= max_bytes:
+        return pdf_bytes, False
+
+    # Progressive compression passes from gentle to aggressive
+    passes = [
+        (120, 70),
+        (96, 55),
+        (72, 40),
+        (55, 25),
+    ]
+    best = pdf_bytes
+    for dpi, quality in passes:
+        with fitz.open(stream=best, filetype="pdf") as doc:
+            try:
+                doc.rewrite_images(dpi_threshold=dpi + 15, dpi_target=dpi, quality=quality)
+            except Exception:
+                pass
+            candidate = doc.tobytes(garbage=4, deflate=True, clean=True)
+        if len(candidate) < len(best):
+            best = candidate
+        if len(best) <= max_bytes:
+            return best, True
+
+    if len(best) > max_bytes:
+        raise ValueError(
+            f"PDF is still {(len(best) / (1024 * 1024)):.1f} MB after maximum compression (limit: {max_bytes / (1024 * 1024):.0f} MB)."
+        )
+    return best, True
+
+
 def protect_pdf(pdf_bytes: bytes, user_password: str, owner_password: str | None = None) -> bytes:
     if not user_password:
         raise ValueError("Password cannot be empty.")

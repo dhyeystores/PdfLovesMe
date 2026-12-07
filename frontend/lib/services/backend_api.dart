@@ -99,8 +99,28 @@ class BackendApi {
     if (tags.trim().isNotEmpty) req.fields['tags'] = tags.trim();
     if (notes.trim().isNotEmpty) req.fields['notes'] = notes.trim();
 
-    final streamed = await req.send();
-    final res = await http.Response.fromStream(streamed);
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return PdfDocumentItem.fromJson(body['document'] as Map<String, dynamic>);
+  }
+
+  Future<PdfDocumentItem> updateDocument(
+    String docId, {
+    String? title,
+    List<String>? tags,
+    String? notes,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (title != null) payload['title'] = title;
+    if (tags != null) payload['tags'] = tags;
+    if (notes != null) payload['notes'] = notes;
+
+    final res = await http.patch(
+      _uri('/api/documents/$docId'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(payload),
+    );
     _ensureSuccess(res);
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     return PdfDocumentItem.fromJson(body['document'] as Map<String, dynamic>);
@@ -121,7 +141,8 @@ class BackendApi {
     _ensureSuccess(res);
   }
 
-  Future<PdfDocumentItem> uploadDocumentToCloud(String docId) async {
+  Future<({PdfDocumentItem document, bool wasCompressed, int originalSizeBytes, int finalSizeBytes})>
+      uploadDocumentToCloud(String docId) async {
     final payload = <String, dynamic>{};
     if (mediaApiUrl.trim().isNotEmpty) payload['api_url'] = mediaApiUrl.trim();
     if (mediaApiKey.trim().isNotEmpty) payload['api_key'] = mediaApiKey.trim();
@@ -133,7 +154,12 @@ class BackendApi {
     );
     _ensureSuccess(res);
     final body = jsonDecode(res.body) as Map<String, dynamic>;
-    return PdfDocumentItem.fromJson(body['document'] as Map<String, dynamic>);
+    return (
+      document: PdfDocumentItem.fromJson(body['document'] as Map<String, dynamic>),
+      wasCompressed: (body['was_compressed'] ?? false) as bool,
+      originalSizeBytes: (body['original_size_bytes'] ?? 0) as int,
+      finalSizeBytes: (body['final_size_bytes'] ?? 0) as int,
+    );
   }
 
   Future<Map<String, dynamic>> inspectPdf(PickedFileBytes file) async {
@@ -144,7 +170,7 @@ class BackendApi {
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
 
-  Future<Uint8List> renderUploadedPage(PickedFileBytes file, int pageNumber, {double zoom = 1.0}) async {
+  Future<Uint8List> renderUploadedPage(PickedFileBytes file, int pageNumber, {double zoom = 0.6}) async {
     final req = http.MultipartRequest('POST', _uri('/api/tools/render-page'));
     req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
     req.fields['page_number'] = pageNumber.toString();
@@ -154,9 +180,10 @@ class BackendApi {
     return res.bodyBytes;
   }
 
-  Future<String> extractText(PickedFileBytes file) async {
+  Future<String> extractText(PickedFileBytes file, {String outputFormat = 'text'}) async {
     final req = http.MultipartRequest('POST', _uri('/api/tools/extract-text'));
     req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['output_format'] = outputFormat;
     final res = await http.Response.fromStream(await req.send());
     _ensureSuccess(res);
     final body = jsonDecode(res.body) as Map<String, dynamic>;
@@ -185,10 +212,7 @@ class BackendApi {
     return res.bodyBytes;
   }
 
-  Future<Uint8List> organizePages(
-    PickedFileBytes file,
-    List<Map<String, int>> operations,
-  ) async {
+  Future<Uint8List> organizePages(PickedFileBytes file, List<Map<String, int>> operations) async {
     final req = http.MultipartRequest('POST', _uri('/api/tools/organize'));
     req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
     req.fields['operations_json'] = jsonEncode(operations);
@@ -224,15 +248,153 @@ class BackendApi {
     return res.bodyBytes;
   }
 
-  Future<Uint8List> addWatermark(
-    PickedFileBytes file, {
-    required String text,
-    double opacity = 0.25,
-  }) async {
+  Future<Uint8List> addWatermark(PickedFileBytes file, {required String text, double opacity = 0.25}) async {
     final req = http.MultipartRequest('POST', _uri('/api/tools/watermark'));
     req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
     req.fields['text'] = text;
     req.fields['opacity'] = opacity.toString();
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> addPageNumbers(
+    PickedFileBytes file, {
+    String position = 'bottom-center',
+    int startNumber = 1,
+    String formatStr = 'Page {n} of {total}',
+  }) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/page-numbers'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['position'] = position;
+    req.fields['start_number'] = startNumber.toString();
+    req.fields['format_str'] = formatStr;
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> addHeaderFooter(PickedFileBytes file, {String header = '', String footer = ''}) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/header-footer'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['header'] = header;
+    req.fields['footer'] = footer;
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> cropPdf(
+    PickedFileBytes file, {
+    double topPct = 0.0,
+    double bottomPct = 0.0,
+    double leftPct = 0.0,
+    double rightPct = 0.0,
+  }) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/crop'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['top_pct'] = topPct.toString();
+    req.fields['bottom_pct'] = bottomPct.toString();
+    req.fields['left_pct'] = leftPct.toString();
+    req.fields['right_pct'] = rightPct.toString();
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> resizePdf(PickedFileBytes file, {String paperSize = 'a4'}) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/resize'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['paper_size'] = paperSize;
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> nUpPdf(PickedFileBytes file, {int pagesPerSheet = 2}) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/n-up'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['pages_per_sheet'] = pagesPerSheet.toString();
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> grayscaleOrInvert(PickedFileBytes file, {bool invert = false}) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/grayscale'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['invert'] = invert.toString();
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> redactPdf(PickedFileBytes file, String terms) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/redact'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['terms'] = terms;
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> updateMetadata(
+    PickedFileBytes file, {
+    Map<String, String> metadata = const {},
+    bool strip = false,
+  }) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/metadata'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['strip'] = strip.toString();
+    req.fields['metadata_json'] = jsonEncode(metadata);
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> flattenPdf(PickedFileBytes file) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/flatten'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> repairPdf(PickedFileBytes file) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/repair'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Map<String, dynamic>> comparePdfs(PickedFileBytes fileA, PickedFileBytes fileB) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/compare'));
+    req.files.add(http.MultipartFile.fromBytes('file_a', fileA.bytes, filename: fileA.name));
+    req.files.add(http.MultipartFile.fromBytes('file_b', fileB.bytes, filename: fileB.name));
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<List<Map<String, dynamic>>> inspectFormFields(PickedFileBytes file) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/forms/inspect'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return (body['fields'] as List<dynamic>).cast<Map<String, dynamic>>();
+  }
+
+  Future<Uint8List> fillFormFields(
+    PickedFileBytes file,
+    Map<String, String> values, {
+    bool flatten = false,
+  }) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/forms/fill'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['values_json'] = jsonEncode(values);
+    req.fields['flatten'] = flatten.toString();
     final res = await http.Response.fromStream(await req.send());
     _ensureSuccess(res);
     return res.bodyBytes;
@@ -268,13 +430,27 @@ class BackendApi {
     return res.bodyBytes;
   }
 
-  Future<Uint8List> textToPdf(String content, {bool isHtml = false}) async {
+  Future<Uint8List> pdfToImagesZip(PickedFileBytes file, {int dpi = 150}) async {
+    final req = http.MultipartRequest('POST', _uri('/api/tools/pdf-to-images'));
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['dpi'] = dpi.toString();
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    return res.bodyBytes;
+  }
+
+  Future<Uint8List> textToPdf(
+    String content, {
+    bool isHtml = false,
+    bool isMarkdown = false,
+  }) async {
     final res = await http.post(
       _uri('/api/tools/text-to-pdf'),
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode({
         'content': content,
         'is_html': isHtml,
+        'is_markdown': isMarkdown,
         'filename': 'note.pdf',
       }),
     );

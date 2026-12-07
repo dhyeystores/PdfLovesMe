@@ -16,8 +16,9 @@ class Settings(BaseSettings):
     mongodb_db_name: str = "mypdf"
 
     media_hosting_api_url: str = "https://media-hosting.dhyeyp254.workers.dev/api/upload"
-    media_hosting_api_key: str = ""
+    media_hosting_api_key: str = "ct_dev_4317e486f8a24cd283dd65a5670aab84"
     media_hosting_file_field: str = "file"
+    max_cloud_upload_bytes: int = 20 * 1024 * 1024  # 20 MB limit
 
     host: str = "127.0.0.1"
     port: int = 8000

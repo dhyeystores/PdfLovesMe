@@ -161,9 +161,15 @@ async def save_document(
     cloud_url: str | None = None
     if upload_to_cloud:
         try:
+            upload_bytes, was_compressed = pdf_engine.compress_to_max_bytes(
+                raw, settings.max_cloud_upload_bytes
+            )
+            if was_compressed:
+                raw = upload_bytes
+                local_path.write_bytes(raw)
             res = await media_client.upload_pdf(file_bytes=raw, filename=safe_name)
             cloud_url = res["cloud_url"]
-        except MediaHostingError as exc:
+        except (MediaHostingError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
@@ -245,21 +251,36 @@ async def upload_document_to_cloud(
     raw = await _get_pdf_bytes(doc)
 
     req = payload or CloudUploadRequest()
+    original_size = len(raw)
     try:
+        upload_bytes, was_compressed = pdf_engine.compress_to_max_bytes(
+            raw, settings.max_cloud_upload_bytes
+        )
         result = await media_client.upload_pdf(
-            file_bytes=raw,
+            file_bytes=upload_bytes,
             filename=doc["filename"],
             api_url=req.api_url,
             api_key=req.api_key,
             file_field=req.file_field,
         )
-    except MediaHostingError as exc:
+    except (MediaHostingError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    updated = await store.update_document(doc_id, {"cloud_url": result["cloud_url"]})
+    updates: dict[str, Any] = {"cloud_url": result["cloud_url"]}
+    if was_compressed:
+        local_path = Path(doc.get("local_path", ""))
+        if local_path:
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            local_path.write_bytes(upload_bytes)
+        updates["size_bytes"] = len(upload_bytes)
+
+    updated = await store.update_document(doc_id, updates)
     return {
         "document": updated,
         "cloud_url": result["cloud_url"],
+        "was_compressed": was_compressed,
+        "original_size_bytes": original_size,
+        "final_size_bytes": len(upload_bytes),
         "provider_response": result["provider_response"],
     }
 

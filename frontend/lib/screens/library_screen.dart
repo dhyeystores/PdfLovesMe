@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
 
 import '../services/backend_api.dart';
 import '../utils/file_helpers.dart';
+import 'organize_pages_screen.dart';
 
 class LibraryScreen extends StatefulWidget {
   final BackendApi api;
@@ -17,8 +19,10 @@ class LibraryScreenState extends State<LibraryScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   bool _loading = true;
   String _dbMode = 'local_json';
+  String? _selectedTag;
   String? _error;
   List<PdfDocumentItem> _docs = const [];
+  List<String> _allTags = const [];
 
   @override
   void initState() {
@@ -38,11 +42,21 @@ class LibraryScreenState extends State<LibraryScreen> {
       _error = null;
     });
     try {
-      final res = await widget.api.listDocuments(search: _searchCtrl.text);
+      final res = await widget.api.listDocuments(
+        tag: _selectedTag,
+        search: _searchCtrl.text,
+      );
+      final tags = <String>{};
+      for (final d in res.documents) {
+        tags.addAll(d.tags);
+      }
       if (!mounted) return;
       setState(() {
         _dbMode = res.dbMode;
         _docs = res.documents;
+        if (_selectedTag == null) {
+          _allTags = tags.toList()..sort();
+        }
       });
     } catch (e) {
       if (!mounted) return;
@@ -58,19 +72,17 @@ class LibraryScreenState extends State<LibraryScreen> {
 
     final titleCtrl = TextEditingController(text: picked.name.replaceAll('.pdf', ''));
     final tagsCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Add PDF to Local Library'),
+        title: const Text('Add PDF to Library'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(
-              controller: titleCtrl,
-              decoration: const InputDecoration(labelText: 'Title'),
-            ),
-            const SizedBox(height: 12),
+            TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title')),
+            const SizedBox(height: 10),
             TextField(
               controller: tagsCtrl,
               decoration: const InputDecoration(
@@ -78,11 +90,17 @@ class LibraryScreenState extends State<LibraryScreen> {
                 hintText: 'invoice, 2026, personal',
               ),
             ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: notesCtrl,
+              maxLines: 2,
+              decoration: const InputDecoration(labelText: 'Notes (optional)'),
+            ),
           ],
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save Locally')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
         ],
       ),
     );
@@ -93,6 +111,7 @@ class LibraryScreenState extends State<LibraryScreen> {
         file: picked,
         title: titleCtrl.text,
         tags: tagsCtrl.text,
+        notes: notesCtrl.text,
       );
       await refresh();
     } catch (e) {
@@ -102,25 +121,96 @@ class LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  Future<void> _uploadToCloud(PdfDocumentItem doc) async {
-    try {
-      final updated = await widget.api.uploadDocumentToCloud(doc.id);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            updated.cloudUrl != null
-                ? 'Uploaded to cloud: ${updated.cloudUrl}'
-                : 'Uploaded to cloud!',
-          ),
+  Future<void> _editDocument(PdfDocumentItem doc) async {
+    final titleCtrl = TextEditingController(text: doc.title);
+    final tagsCtrl = TextEditingController(text: doc.tags.join(', '));
+    final notesCtrl = TextEditingController(text: doc.notes);
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Document Details'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title')),
+            const SizedBox(height: 10),
+            TextField(controller: tagsCtrl, decoration: const InputDecoration(labelText: 'Tags (comma separated)')),
+            const SizedBox(height: 10),
+            TextField(controller: notesCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Notes')),
+          ],
         ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    try {
+      final tags = tagsCtrl.text.split(',').map((t) => t.trim()).where((t) => t.isNotEmpty).toList();
+      await widget.api.updateDocument(
+        doc.id,
+        title: titleCtrl.text.trim(),
+        tags: tags,
+        notes: notesCtrl.text.trim(),
       );
       await refresh();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Cloud upload failed: $e')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Update failed: $e')));
+      }
+    }
+  }
+
+  Future<void> _uploadToCloud(PdfDocumentItem doc) async {
+    try {
+      final res = await widget.api.uploadDocumentToCloud(doc.id);
+      if (!mounted) return;
+      final origMb = (res.originalSizeBytes / (1024 * 1024)).toStringAsFixed(1);
+      final finalMb = (res.finalSizeBytes / (1024 * 1024)).toStringAsFixed(1);
+      final msg = res.wasCompressed
+          ? 'Auto-compressed ($origMb MB → $finalMb MB) & uploaded to cloud!'
+          : (res.document.cloudUrl != null
+              ? 'Uploaded to cloud: ${res.document.cloudUrl}'
+              : 'Uploaded to cloud!');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      await refresh();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cloud upload failed: $e')));
+      }
+    }
+  }
+
+  Future<void> _organizeDocument(PdfDocumentItem doc) async {
+    try {
+      final bytes = await widget.api.downloadDocument(doc.id);
+      final file = PickedFileBytes(name: doc.filename, bytes: bytes);
+      if (!mounted) return;
+      final ops = await Navigator.of(context).push<List<Map<String, int>>>(
+        MaterialPageRoute(
+          builder: (_) => OrganizePagesScreen(
+            api: widget.api,
+            file: file,
+            pageCount: doc.pageCount < 1 ? 1 : doc.pageCount,
+          ),
+        ),
+      );
+      if (ops == null || ops.isEmpty) return;
+      final out = await widget.api.organizePages(file, ops);
+      if (!mounted) return;
+      await showPdfResultSheet(
+        context,
+        pdfBytes: out,
+        filename: 'organized_${doc.filename}',
+        api: widget.api,
+        onSavedToLibrary: refresh,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Organize failed: $e')));
       }
     }
   }
@@ -161,12 +251,12 @@ class LibraryScreenState extends State<LibraryScreen> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: TextField(
               controller: _searchCtrl,
               onSubmitted: (_) => refresh(),
               decoration: InputDecoration(
-                hintText: 'Search local & Atlas documents...',
+                hintText: 'Search documents...',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: IconButton(
                   icon: const Icon(Icons.clear),
@@ -180,6 +270,40 @@ class LibraryScreenState extends State<LibraryScreen> {
               ),
             ),
           ),
+          if (_allTags.isNotEmpty)
+            SizedBox(
+              height: 44,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      label: const Text('All'),
+                      selected: _selectedTag == null,
+                      onSelected: (_) {
+                        setState(() => _selectedTag = null);
+                        refresh();
+                      },
+                    ),
+                  ),
+                  ..._allTags.map(
+                    (tag) => Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: FilterChip(
+                        label: Text(tag),
+                        selected: _selectedTag == tag,
+                        onSelected: (selected) {
+                          setState(() => _selectedTag = selected ? tag : null);
+                          refresh();
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
@@ -192,8 +316,7 @@ class LibraryScreenState extends State<LibraryScreen> {
                             children: [
                               Icon(Icons.cloud_off, size: 48, color: cs.error),
                               const SizedBox(height: 12),
-                              Text('Cannot reach local Python backend:\n$_error',
-                                  textAlign: TextAlign.center),
+                              Text('Cannot reach backend:\n$_error', textAlign: TextAlign.center),
                               const SizedBox(height: 12),
                               FilledButton(onPressed: refresh, child: const Text('Retry')),
                             ],
@@ -226,8 +349,15 @@ class LibraryScreenState extends State<LibraryScreen> {
                                     children: [
                                       Text(
                                         '${doc.pageCount} pages • ${(doc.sizeBytes / 1024).toStringAsFixed(1)} KB'
-                                        '${doc.cloudUrl != null ? ' • Cloud Synced' : ''}',
+                                        '${doc.cloudUrl != null ? ' • Cloud Hosted' : ''}',
                                       ),
+                                      if (doc.notes.isNotEmpty)
+                                        Text(
+                                          doc.notes,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(ctx).textTheme.bodySmall,
+                                        ),
                                       if (doc.tags.isNotEmpty) ...[
                                         const SizedBox(height: 4),
                                         Wrap(
@@ -247,11 +377,22 @@ class LibraryScreenState extends State<LibraryScreen> {
                                     onSelected: (action) async {
                                       if (action == 'view') {
                                         _openViewer(doc);
+                                      } else if (action == 'organize') {
+                                        await _organizeDocument(doc);
+                                      } else if (action == 'edit') {
+                                        await _editDocument(doc);
                                       } else if (action == 'share') {
                                         final bytes = await widget.api.downloadDocument(doc.id);
                                         await Printing.sharePdf(bytes: bytes, filename: doc.filename);
                                       } else if (action == 'cloud') {
                                         await _uploadToCloud(doc);
+                                      } else if (action == 'copy_url' && doc.cloudUrl != null) {
+                                        await Clipboard.setData(ClipboardData(text: doc.cloudUrl!));
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            const SnackBar(content: Text('Cloud URL copied to clipboard.')),
+                                          );
+                                        }
                                       } else if (action == 'delete') {
                                         await widget.api.deleteDocument(doc.id);
                                         await refresh();
@@ -259,9 +400,12 @@ class LibraryScreenState extends State<LibraryScreen> {
                                     },
                                     itemBuilder: (_) => [
                                       const PopupMenuItem(value: 'view', child: Text('View Pages')),
+                                      const PopupMenuItem(value: 'organize', child: Text('Organize Pages')),
+                                      const PopupMenuItem(value: 'edit', child: Text('Edit Title / Tags / Notes')),
                                       const PopupMenuItem(value: 'share', child: Text('Download / Share')),
-                                      const PopupMenuItem(
-                                          value: 'cloud', child: Text('Save to Cloud (Media API)')),
+                                      const PopupMenuItem(value: 'cloud', child: Text('Save to Cloud (Media API)')),
+                                      if (doc.cloudUrl != null)
+                                        const PopupMenuItem(value: 'copy_url', child: Text('Copy Cloud URL')),
                                       const PopupMenuItem(value: 'delete', child: Text('Delete')),
                                     ],
                                   ),
@@ -289,6 +433,68 @@ class _DocumentViewerPage extends StatefulWidget {
 class _DocumentViewerPageState extends State<_DocumentViewerPage> {
   int _page = 1;
 
+  Future<void> _jumpToPage(int total) async {
+    final ctrl = TextEditingController(text: _page.toString());
+    final target = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Go to Page (1–$total)'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+          autofocus: true,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, int.tryParse(ctrl.text.trim())),
+            child: const Text('Go'),
+          ),
+        ],
+      ),
+    );
+    if (target != null && target >= 1 && target <= total) {
+      setState(() => _page = target);
+    }
+  }
+
+  Future<void> _extractText() async {
+    try {
+      final bytes = await widget.api.downloadDocument(widget.doc.id);
+      final text = await widget.api.extractText(
+        PickedFileBytes(name: widget.doc.filename, bytes: bytes),
+      );
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Document Text'),
+          content: SizedBox(
+            width: 460,
+            height: 360,
+            child: SingleChildScrollView(
+              child: SelectableText(text.isEmpty ? '(No embedded text found)' : text),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: text));
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Copy All'),
+            ),
+            FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final total = widget.doc.pageCount < 1 ? 1 : widget.doc.pageCount;
@@ -297,6 +503,12 @@ class _DocumentViewerPageState extends State<_DocumentViewerPage> {
         title: Text(widget.doc.title),
         actions: [
           IconButton(
+            tooltip: 'Extract Text',
+            icon: const Icon(Icons.subject_rounded),
+            onPressed: _extractText,
+          ),
+          IconButton(
+            tooltip: 'Download / Share',
             icon: const Icon(Icons.share),
             onPressed: () async {
               final bytes = await widget.api.downloadDocument(widget.doc.id);
@@ -310,7 +522,7 @@ class _DocumentViewerPageState extends State<_DocumentViewerPage> {
           Expanded(
             child: InteractiveViewer(
               minScale: 0.5,
-              maxScale: 4.0,
+              maxScale: 5.0,
               child: Center(
                 child: Image.network(
                   widget.api.pageImageUrl(widget.doc.id, _page, zoom: 1.8),
@@ -330,8 +542,8 @@ class _DocumentViewerPageState extends State<_DocumentViewerPage> {
                   onPressed: _page > 1 ? () => setState(() => _page--) : null,
                   icon: const Icon(Icons.chevron_left),
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                TextButton(
+                  onPressed: () => _jumpToPage(total),
                   child: Text('Page $_page of $total'),
                 ),
                 IconButton.filledTonal(
