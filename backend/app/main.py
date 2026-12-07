@@ -55,6 +55,16 @@ class CloudUploadRequest(BaseModel):
     file_field: str | None = None
 
 
+class RegisterCloudDocumentRequest(BaseModel):
+    title: str
+    filename: str
+    cloud_url: str
+    size_bytes: int = 0
+    page_count: int = 0
+    tags: list[str] = []
+    notes: str = ""
+
+
 class TextToPdfRequest(BaseModel):
     content: str
     is_html: bool = False
@@ -184,6 +194,27 @@ async def save_document(
             "tags": tag_list,
             "cloud_url": cloud_url,
             "notes": notes,
+        }
+    )
+    return {"document": doc}
+
+
+@app.post("/api/documents/register-cloud")
+async def register_cloud_document(payload: RegisterCloudDocumentRequest) -> dict[str, Any]:
+    """Register a PDF that was uploaded directly to the Media Hosting API (bypasses Vercel 4.5MB limit)."""
+    doc_id = str(uuid.uuid4())
+    local_path = settings.local_storage_dir / "files" / f"{doc_id}_{Path(payload.filename).name}"
+    doc = await store.create_document(
+        {
+            "id": doc_id,
+            "title": payload.title or Path(payload.filename).stem,
+            "filename": Path(payload.filename).name,
+            "local_path": str(local_path),
+            "size_bytes": payload.size_bytes,
+            "page_count": payload.page_count,
+            "tags": payload.tags,
+            "cloud_url": payload.cloud_url,
+            "notes": payload.notes,
         }
     )
     return {"document": doc}

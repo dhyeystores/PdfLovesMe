@@ -291,3 +291,22 @@ def test_compress_to_max_bytes():
     out, compressed = compress_to_max_bytes(pdf, max_bytes=20 * 1024 * 1024)
     assert compressed is False
     assert out == pdf
+
+
+def test_register_cloud_document(client: TestClient):
+    res = client.post(
+        "/api/documents/register-cloud",
+        json={
+            "title": "Large Direct PDF",
+            "filename": "large.pdf",
+            "cloud_url": "https://media-hosting.dhyeyp254.workers.dev/large.pdf",
+            "size_bytes": 12000000,
+            "page_count": 10,
+            "tags": ["direct"],
+        },
+    )
+    assert res.status_code == 200
+    doc = res.json()["document"]
+    assert doc["cloud_url"] == "https://media-hosting.dhyeyp254.workers.dev/large.pdf"
+    del_res = client.delete(f"/api/documents/{doc['id']}")
+    assert del_res.status_code == 200

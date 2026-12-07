@@ -1,10 +1,16 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screens/library_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/tools_screen.dart';
 import 'services/backend_api.dart';
+import 'utils/file_helpers.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -44,6 +50,7 @@ class _HomeShell extends StatefulWidget {
 class _HomeShellState extends State<_HomeShell> {
   final BackendApi _api = BackendApi();
   final GlobalKey<LibraryScreenState> _libraryKey = GlobalKey<LibraryScreenState>();
+  StreamSubscription<List<SharedMediaFile>>? _intentSub;
   int _index = 0;
   bool _ready = false;
 
@@ -51,14 +58,47 @@ class _HomeShellState extends State<_HomeShell> {
   void initState() {
     super.initState();
     _loadPrefs();
+    _initSharingIntent();
+  }
+
+  @override
+  void dispose() {
+    _intentSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     _api.baseUrl = prefs.getString('backend_url') ?? 'https://pdflovesme.dhyey.cc';
-    _api.mediaApiUrl = prefs.getString('media_api_url') ?? '';
-    _api.mediaApiKey = prefs.getString('media_api_key') ?? '';
     if (mounted) setState(() => _ready = true);
+  }
+
+  void _initSharingIntent() {
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
+    _intentSub = ReceiveSharingIntent.instance.getMediaStream().listen(_handleSharedFiles);
+    ReceiveSharingIntent.instance.getInitialMedia().then((files) {
+      if (files.isNotEmpty) {
+        _handleSharedFiles(files);
+        ReceiveSharingIntent.instance.reset();
+      }
+    });
+  }
+
+  Future<void> _handleSharedFiles(List<SharedMediaFile> files) async {
+    if (files.isEmpty || !mounted) return;
+    final first = files.first;
+    final f = File(first.path);
+    if (!await f.exists()) return;
+    final bytes = await f.readAsBytes();
+    final name = f.uri.pathSegments.isNotEmpty ? f.uri.pathSegments.last : 'shared.pdf';
+    if (!mounted) return;
+    await showPdfResultSheet(
+      context,
+      pdfBytes: bytes,
+      filename: name,
+      api: _api,
+      onSavedToLibrary: () => _libraryKey.currentState?.refresh(),
+    );
   }
 
   @override

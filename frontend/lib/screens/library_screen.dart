@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
 
 import '../services/backend_api.dart';
+import '../services/local_services.dart';
 import '../utils/file_helpers.dart';
 import 'organize_pages_screen.dart';
 
@@ -184,9 +185,17 @@ class LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  Future<Uint8List> _getBytesWithOfflineCache(PdfDocumentItem doc) async {
+    final cached = await OfflineCacheService.getPdf(doc.id);
+    if (cached != null) return cached;
+    final fresh = await widget.api.downloadDocument(doc.id);
+    await OfflineCacheService.savePdf(doc.id, fresh);
+    return fresh;
+  }
+
   Future<void> _organizeDocument(PdfDocumentItem doc) async {
     try {
-      final bytes = await widget.api.downloadDocument(doc.id);
+      final bytes = await _getBytesWithOfflineCache(doc);
       final file = PickedFileBytes(name: doc.filename, bytes: bytes);
       if (!mounted) return;
       final ops = await Navigator.of(context).push<List<Map<String, int>>>(
@@ -382,7 +391,7 @@ class LibraryScreenState extends State<LibraryScreen> {
                                       } else if (action == 'edit') {
                                         await _editDocument(doc);
                                       } else if (action == 'share') {
-                                        final bytes = await widget.api.downloadDocument(doc.id);
+                                        final bytes = await _getBytesWithOfflineCache(doc);
                                         await Printing.sharePdf(bytes: bytes, filename: doc.filename);
                                       } else if (action == 'cloud') {
                                         await _uploadToCloud(doc);
@@ -460,7 +469,9 @@ class _DocumentViewerPageState extends State<_DocumentViewerPage> {
 
   Future<void> _extractText() async {
     try {
-      final bytes = await widget.api.downloadDocument(widget.doc.id);
+      final bytes = await OfflineCacheService.getPdf(widget.doc.id) ??
+          await widget.api.downloadDocument(widget.doc.id);
+      await OfflineCacheService.savePdf(widget.doc.id, bytes);
       final text = await widget.api.extractText(
         PickedFileBytes(name: widget.doc.filename, bytes: bytes),
       );

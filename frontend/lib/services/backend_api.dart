@@ -49,14 +49,19 @@ class PickedFileBytes {
 }
 
 class BackendApi {
+  static const String defaultMediaApiUrl = 'https://media-hosting.dhyeyp254.workers.dev/api/upload';
+  static const String defaultMediaApiKey = 'ct_dev_4317e486f8a24cd283dd65a5670aab84';
+  static const int vercelSafeBodyLimitBytes = 3800000; // ~3.8 MB (under Vercel 4.5 MB limit)
+  static const int mediaApiMaxBytes = 20 * 1024 * 1024; // 20 MB limit
+
   String baseUrl;
   String mediaApiUrl;
   String mediaApiKey;
 
   BackendApi({
     this.baseUrl = 'https://pdflovesme.dhyey.cc',
-    this.mediaApiUrl = '',
-    this.mediaApiKey = '',
+    this.mediaApiUrl = defaultMediaApiUrl,
+    this.mediaApiKey = defaultMediaApiKey,
   });
 
   Uri _uri(String path, [Map<String, String>? query]) {
@@ -87,12 +92,80 @@ class BackendApi {
     return (dbMode: (body['db_mode'] ?? 'local_json') as String, documents: docs);
   }
 
+  /// Upload directly to the Media Hosting API (bypasses Vercel's 4.5 MB limit, up to 20 MB).
+  Future<String> uploadBytesDirectToMediaApi(PickedFileBytes file) async {
+    if (file.bytes.length > mediaApiMaxBytes) {
+      throw Exception(
+        'File is ${(file.bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB (limit: 20 MB). Compress it first.',
+      );
+    }
+    final target = mediaApiUrl.trim().isNotEmpty ? mediaApiUrl.trim() : defaultMediaApiUrl;
+    final key = mediaApiKey.trim().isNotEmpty ? mediaApiKey.trim() : defaultMediaApiKey;
+
+    final req = http.MultipartRequest('POST', Uri.parse(target));
+    if (key.isNotEmpty) {
+      req.headers['X-API-Key'] = key;
+    }
+    req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+
+    final res = await http.Response.fromStream(await req.send());
+    _ensureSuccess(res);
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    final url = (body['url'] ?? '') as String;
+    if (url.isEmpty) {
+      throw Exception('Media Hosting API did not return a URL.');
+    }
+    return url;
+  }
+
+  Future<PdfDocumentItem> registerCloudDocument({
+    required String title,
+    required String filename,
+    required String cloudUrl,
+    required int sizeBytes,
+    int pageCount = 0,
+    List<String> tags = const [],
+    String notes = '',
+  }) async {
+    final res = await http.post(
+      _uri('/api/documents/register-cloud'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'title': title,
+        'filename': filename,
+        'cloud_url': cloudUrl,
+        'size_bytes': sizeBytes,
+        'page_count': pageCount,
+        'tags': tags,
+        'notes': notes,
+      }),
+    );
+    _ensureSuccess(res);
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return PdfDocumentItem.fromJson(body['document'] as Map<String, dynamic>);
+  }
+
   Future<PdfDocumentItem> saveDocument({
     required PickedFileBytes file,
     String? title,
     String tags = '',
     String notes = '',
+    bool forceDirectCloud = false,
   }) async {
+    // Bypass Vercel's 4.5 MB limit automatically for larger PDFs
+    if (forceDirectCloud || file.bytes.length > vercelSafeBodyLimitBytes) {
+      final cloudUrl = await uploadBytesDirectToMediaApi(file);
+      final tagList = tags.split(',').map((t) => t.trim()).where((t) => t.isNotEmpty).toList();
+      return registerCloudDocument(
+        title: (title != null && title.trim().isNotEmpty) ? title.trim() : file.name.replaceAll('.pdf', ''),
+        filename: file.name,
+        cloudUrl: cloudUrl,
+        sizeBytes: file.bytes.length,
+        tags: tagList,
+        notes: notes.trim(),
+      );
+    }
+
     final req = http.MultipartRequest('POST', _uri('/api/documents'));
     req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
     if (title != null && title.trim().isNotEmpty) req.fields['title'] = title.trim();

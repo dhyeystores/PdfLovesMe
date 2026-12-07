@@ -2,10 +2,12 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:printing/printing.dart';
 import 'package:signature/signature.dart';
 
 import '../services/backend_api.dart';
+import '../services/local_services.dart';
 import '../utils/file_helpers.dart';
 import 'organize_pages_screen.dart';
 
@@ -676,12 +678,99 @@ class _ToolsScreenState extends State<ToolsScreen> {
     });
   }
 
+  Future<void> _cameraScanToPdf() async {
+    final picker = ImagePicker();
+    final pages = <PickedFileBytes>[];
+
+    while (true) {
+      final photo = await picker.pickImage(source: ImageSource.camera, imageQuality: 85);
+      if (photo == null) break;
+      final bytes = await photo.readAsBytes();
+      pages.add(PickedFileBytes(name: photo.name, bytes: bytes));
+      if (!mounted) break;
+
+      final addMore = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Scanned ${pages.length} page(s)'),
+          content: const Text('Do you want to scan another page?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Finish & Create PDF')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Scan Next Page')),
+          ],
+        ),
+      );
+      if (addMore != true) break;
+    }
+
+    if (pages.isEmpty) return;
+    await _runTool(() async {
+      final out = await widget.api.imagesToPdf(pages);
+      await _showResult(out, 'scanned_document.pdf');
+    });
+  }
+
   Future<void> _ocrPdf() async {
     final file = await pickSingleFile(extensions: const ['pdf']);
     if (file == null) return;
+
+    final useLocalOcr = await OnDeviceOcrService.isEnabled();
+    if (!useLocalOcr) {
+      await _runTool(() async {
+        final out = await widget.api.ocrPdf(file);
+        await _showResult(out, 'ocr_${file.name}');
+      });
+      return;
+    }
+
     await _runTool(() async {
-      final out = await widget.api.ocrPdf(file);
-      await _showResult(out, 'ocr_${file.name}');
+      final info = await widget.api.inspectPdf(file);
+      final count = (info['page_count'] ?? 1) as int;
+      final buffer = StringBuffer();
+      final limit = count > 15 ? 15 : count;
+      for (int p = 1; p <= limit; p++) {
+        final png = await widget.api.renderUploadedPage(file, p, zoom: 1.5);
+        final pageText = await OnDeviceOcrService.recognizePngBytes(png);
+        if (pageText.trim().isNotEmpty) {
+          buffer.writeln('--- Page $p ---');
+          buffer.writeln(pageText.trim());
+          buffer.writeln();
+        }
+      }
+      final resultText = buffer.toString().trim();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('On-Device OCR ($limit page${limit == 1 ? '' : 's'})'),
+          content: SizedBox(
+            width: 460,
+            height: 360,
+            child: SingleChildScrollView(
+              child: SelectableText(resultText.isEmpty ? '(No text detected)' : resultText),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: resultText));
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Copy Text'),
+            ),
+            if (resultText.isNotEmpty)
+              FilledButton.tonal(
+                onPressed: () async {
+                  Navigator.pop(ctx);
+                  final pdfOut = await widget.api.textToPdf(resultText);
+                  await _showResult(pdfOut, 'ocr_text_${file.name}');
+                },
+                child: const Text('Save as Text PDF'),
+              ),
+            FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ],
+        ),
+      );
     });
   }
 
@@ -792,11 +881,12 @@ class _ToolsScreenState extends State<ToolsScreen> {
       _ToolSpec('Unlock PDF', 'Remove password protection', Icons.lock_open_outlined, 'Security', () => _protectOrUnlock(protect: false)),
       _ToolSpec('Redact Text', 'Black out sensitive words permanently', Icons.visibility_off_outlined, 'Security', _redactPdf),
       _ToolSpec('Edit / Strip Metadata', 'Modify or wipe PDF metadata', Icons.privacy_tip_outlined, 'Security', _editMetadata),
+      _ToolSpec('Camera Scan → PDF', 'Snap paper pages into a PDF', Icons.camera_alt_outlined, 'Convert', _cameraScanToPdf),
       _ToolSpec('Images → PDF', 'Convert PNG/JPG/WebP to PDF', Icons.image_outlined, 'Convert', _imagesToPdf),
       _ToolSpec('PDF → Images (ZIP)', 'Export all pages as PNGs', Icons.photo_library_outlined, 'Convert', _pdfToImages),
       _ToolSpec('Markdown/HTML → PDF', 'Render Markdown, HTML, or text', Icons.code, 'Convert', _textMarkdownHtmlToPdf),
       _ToolSpec('Extract Text / MD', 'Export text, Markdown, or HTML', Icons.subject_rounded, 'Convert', _extractText),
-      _ToolSpec('OCR PDF', 'Make scans searchable (local)', Icons.document_scanner_outlined, 'Convert', _ocrPdf),
+      _ToolSpec('OCR PDF', 'On-device ML Kit / local OCR', Icons.document_scanner_outlined, 'Convert', _ocrPdf),
       _ToolSpec('Office → PDF', 'DOCX/XLSX/PPTX (local)', Icons.description_outlined, 'Convert', _officeToPdf),
       _ToolSpec('Compare 2 PDFs', 'Text diff between two PDFs', Icons.compare_arrows, 'Inspect', _comparePdfs),
       _ToolSpec('Inspect Structure', 'Page sizes, rotation & metadata', Icons.info_outline, 'Inspect', _inspectPdf),

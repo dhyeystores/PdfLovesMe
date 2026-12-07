@@ -1,7 +1,6 @@
-import 'dart:typed_data';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
 
 import '../services/backend_api.dart';
@@ -45,6 +44,7 @@ Future<void> showPdfResultSheet(
     showDragHandle: true,
     builder: (ctx) {
       bool saving = false;
+      bool uploading = false;
       return StatefulBuilder(
         builder: (ctx, setState) {
           return Padding(
@@ -54,7 +54,7 @@ Future<void> showPdfResultSheet(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Ready: $filename',
+                  'Done: $filename',
                   style: Theme.of(ctx).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 4),
@@ -63,12 +63,61 @@ Future<void> showPdfResultSheet(
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: () async {
-                    await Printing.sharePdf(bytes: pdfBytes, filename: filename);
-                  },
-                  icon: const Icon(Icons.download_rounded),
-                  label: const Text('Save / Share PDF'),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () async {
+                          await Printing.sharePdf(bytes: pdfBytes, filename: filename);
+                        },
+                        icon: const Icon(Icons.download_rounded),
+                        label: const Text('Save / Share'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: uploading
+                            ? null
+                            : () async {
+                                setState(() => uploading = true);
+                                try {
+                                  final doc = await api.saveDocument(
+                                    file: PickedFileBytes(name: filename, bytes: pdfBytes),
+                                    forceDirectCloud: true,
+                                  );
+                                  onSavedToLibrary?.call();
+                                  if (ctx.mounted) {
+                                    Navigator.pop(ctx);
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Uploaded to Cloud: ${doc.cloudUrl ?? "Done"}'),
+                                        action: doc.cloudUrl != null
+                                            ? SnackBarAction(
+                                                label: 'Copy URL',
+                                                onPressed: () {
+                                                  Clipboard.setData(ClipboardData(text: doc.cloudUrl!));
+                                                },
+                                              )
+                                            : null,
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (ctx.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('Upload failed: $e')),
+                                    );
+                                  }
+                                } finally {
+                                  if (ctx.mounted) setState(() => uploading = false);
+                                }
+                              },
+                        icon: const Icon(Icons.cloud_upload_outlined),
+                        label: Text(uploading ? 'Uploading...' : 'Upload Cloud'),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
@@ -91,7 +140,7 @@ Future<void> showPdfResultSheet(
                             if (ctx.mounted) {
                               Navigator.pop(ctx);
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Saved "$filename" to local library.')),
+                                SnackBar(content: Text('Saved "$filename" to library.')),
                               );
                             }
                             onSavedToLibrary?.call();
@@ -106,7 +155,7 @@ Future<void> showPdfResultSheet(
                           }
                         },
                   icon: const Icon(Icons.folder_copy_outlined),
-                  label: Text(saving ? 'Saving...' : 'Save to Local Library'),
+                  label: Text(saving ? 'Saving...' : 'Save to Library'),
                 ),
               ],
             ),
