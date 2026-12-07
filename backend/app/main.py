@@ -77,6 +77,18 @@ def _zip_response(data: bytes, filename: str) -> Response:
     )
 
 
+@app.get("/")
+async def root() -> dict[str, Any]:
+    return {
+        "service": "MyPDF Backend",
+        "status": "ok",
+        "db_mode": store.mode,
+        "health": "/health",
+        "docs": "/docs",
+        "capabilities": "/api/capabilities",
+    }
+
+
 @app.get("/health")
 async def health() -> dict[str, Any]:
     return {

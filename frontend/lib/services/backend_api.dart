@@ -54,7 +54,7 @@ class BackendApi {
   String mediaApiKey;
 
   BackendApi({
-    this.baseUrl = 'http://127.0.0.1:8000',
+    this.baseUrl = 'https://pdflovesme.dhyey.cc',
     this.mediaApiUrl = '',
     this.mediaApiKey = '',
   });

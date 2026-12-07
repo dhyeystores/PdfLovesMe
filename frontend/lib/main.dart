@@ -55,7 +55,7 @@ class _HomeShellState extends State<_HomeShell> {
 
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
-    _api.baseUrl = prefs.getString('backend_url') ?? 'http://127.0.0.1:8000';
+    _api.baseUrl = prefs.getString('backend_url') ?? 'https://pdflovesme.dhyey.cc';
     _api.mediaApiUrl = prefs.getString('media_api_url') ?? '';
     _api.mediaApiKey = prefs.getString('media_api_key') ?? '';
     if (mounted) setState(() => _ready = true);
