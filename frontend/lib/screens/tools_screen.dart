@@ -11,7 +11,9 @@ import '../services/local_services.dart';
 import '../services/tool_prefs_service.dart';
 import '../utils/file_helpers.dart';
 import 'image_to_pdf_screen.dart';
+import 'merge_pdfs_screen.dart';
 import 'organize_pages_screen.dart';
+import 'split_pdf_screen.dart';
 
 class ToolsScreen extends StatefulWidget {
   final BackendApi api;
@@ -152,18 +154,16 @@ class ToolsScreenState extends State<ToolsScreen> {
 
   Future<void> _mergePdfs() async {
     final files = await pickMultipleFiles(extensions: const ['pdf']);
-    if (files.length < 2) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Select at least 2 PDF files to merge.')),
-        );
-      }
-      return;
-    }
-    await _runTool(() async {
-      final out = await widget.api.mergePdfs(files);
-      await _showResult(out, 'merged.pdf');
-    });
+    if (files.isEmpty || !mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => MergePdfsScreen(
+          api: widget.api,
+          initialFiles: files,
+          onLibraryChanged: widget.onLibraryChanged,
+        ),
+      ),
+    );
   }
 
   Future<void> _splitPdf({bool burst = false}) async {
@@ -176,28 +176,20 @@ class ToolsScreenState extends State<ToolsScreen> {
       });
       return;
     }
-    final ctrl = TextEditingController(text: '1-2');
-    final range = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Split / Extract Pages'),
-        content: TextField(
-          controller: ctrl,
-          decoration: const InputDecoration(
-            labelText: 'Page ranges (1-based)',
-            hintText: 'e.g. 1-3, 5',
+    await _runTool(() async {
+      final info = await widget.api.inspectPdf(file);
+      final count = (info['page_count'] ?? 1) as int;
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => SplitPdfScreen(
+            api: widget.api,
+            file: file,
+            pageCount: count,
+            onLibraryChanged: widget.onLibraryChanged,
           ),
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Extract')),
-        ],
-      ),
-    );
-    if (range == null || range.trim().isEmpty) return;
-    await _runTool(() async {
-      final out = await widget.api.splitPdf(file, pageRanges: range);
-      await _showResult(out, 'extracted.pdf');
+      );
     });
   }
 
