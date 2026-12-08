@@ -327,3 +327,42 @@ def test_images_to_pdf_pro(client: TestClient):
     )
     assert res.status_code == 200
     assert res.headers["content-type"] == "application/pdf"
+
+
+def test_user_pin_and_per_user_isolation(client: TestClient):
+    chk = client.get("/api/users/check", params={"username": "DhyeyTest99"})
+    assert chk.status_code == 200
+    assert chk.json()["available"] is True
+
+    # Create with alphanumeric PIN
+    setup = client.post("/api/users/setup", json={"username": "DhyeyTest99", "pin": "Ab12!"})
+    assert setup.status_code == 200
+    assert setup.json()["created"] is True
+
+    # Verify with same PIN (like on another device)
+    verify = client.post("/api/users/setup", json={"username": "dhyeytest99", "pin": "Ab12!"})
+    assert verify.status_code == 200
+    assert verify.json()["created"] is False
+
+    # Wrong PIN fails with 401
+    bad = client.post("/api/users/setup", json={"username": "DhyeyTest99", "pin": "wrong"})
+    assert bad.status_code == 401
+
+    # Save doc for DhyeyTest99 and verify isolation from another user
+    reg = client.post(
+        "/api/documents/register-cloud",
+        json={
+            "title": "Private Doc",
+            "filename": "priv.pdf",
+            "cloud_url": "https://media-hosting.dhyeyp254.workers.dev/priv.pdf",
+            "owner_username": "DhyeyTest99",
+        },
+    )
+    assert reg.status_code == 200
+    doc_id = reg.json()["document"]["id"]
+
+    mine = client.get("/api/documents", params={"owner": "dhyeytest99"}).json()["documents"]
+    other = client.get("/api/documents", params={"owner": "someone_else"}).json()["documents"]
+    assert any(d["id"] == doc_id for d in mine)
+    assert not any(d["id"] == doc_id for d in other)
+    client.delete(f"/api/documents/{doc_id}")

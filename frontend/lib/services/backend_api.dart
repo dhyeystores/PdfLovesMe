@@ -57,12 +57,35 @@ class BackendApi {
   String baseUrl;
   String mediaApiUrl;
   String mediaApiKey;
+  String ownerUsername;
 
   BackendApi({
     this.baseUrl = 'https://pdflovesme.dhyey.cc',
     this.mediaApiUrl = defaultMediaApiUrl,
     this.mediaApiKey = defaultMediaApiKey,
+    this.ownerUsername = 'local',
   });
+
+  Future<bool> checkUsernameAvailable(String username) async {
+    final res = await http.get(_uri('/api/users/check', {'username': username.trim()}));
+    _ensureSuccess(res);
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return (body['available'] ?? false) as bool;
+  }
+
+  Future<({String username, bool created})> setupOrVerifyUser(String username, String pin) async {
+    final res = await http.post(
+      _uri('/api/users/setup'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'username': username.trim(), 'pin': pin.trim()}),
+    );
+    _ensureSuccess(res);
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return (
+      username: (body['username'] ?? username.trim()) as String,
+      created: (body['created'] ?? false) as bool,
+    );
+  }
 
   Uri _uri(String path, [Map<String, String>? query]) {
     final cleanBase = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
@@ -79,7 +102,7 @@ class BackendApi {
     String? tag,
     String? search,
   }) async {
-    final query = <String, String>{};
+    final query = <String, String>{'owner': ownerUsername};
     if (tag != null && tag.trim().isNotEmpty) query['tag'] = tag.trim();
     if (search != null && search.trim().isNotEmpty) query['search'] = search.trim();
 
@@ -138,6 +161,7 @@ class BackendApi {
         'page_count': pageCount,
         'tags': tags,
         'notes': notes,
+        'owner_username': ownerUsername,
       }),
     );
     _ensureSuccess(res);
@@ -168,6 +192,7 @@ class BackendApi {
 
     final req = http.MultipartRequest('POST', _uri('/api/documents'));
     req.files.add(http.MultipartFile.fromBytes('file', file.bytes, filename: file.name));
+    req.fields['owner_username'] = ownerUsername;
     if (title != null && title.trim().isNotEmpty) req.fields['title'] = title.trim();
     if (tags.trim().isNotEmpty) req.fields['tags'] = tags.trim();
     if (notes.trim().isNotEmpty) req.fields['notes'] = notes.trim();

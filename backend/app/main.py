@@ -63,6 +63,12 @@ class RegisterCloudDocumentRequest(BaseModel):
     page_count: int = 0
     tags: list[str] = []
     notes: str = ""
+    owner_username: str = "local"
+
+
+class UserSetupRequest(BaseModel):
+    username: str
+    pin: str
 
 
 class TextToPdfRequest(BaseModel):
@@ -123,9 +129,29 @@ async def capabilities() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+@app.get("/api/users/check")
+async def check_username(username: str) -> dict[str, Any]:
+    available = await store.is_username_available(username)
+    return {"username": username.strip(), "available": available}
+
+
+@app.post("/api/users/setup")
+async def setup_or_verify_user(payload: UserSetupRequest) -> dict[str, Any]:
+    try:
+        return await store.setup_or_verify_user(payload.username, payload.pin)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+
 @app.get("/api/documents")
-async def list_documents(tag: str | None = None, search: str | None = None) -> dict[str, Any]:
-    docs = await store.list_documents(tag=tag, search=search)
+async def list_documents(
+    tag: str | None = None,
+    search: str | None = None,
+    owner: str | None = None,
+) -> dict[str, Any]:
+    docs = await store.list_documents(tag=tag, search=search, owner=owner)
     return {"db_mode": store.mode, "documents": docs}
 
 
@@ -152,6 +178,7 @@ async def save_document(
     title: Annotated[str | None, Form()] = None,
     tags: Annotated[str, Form()] = "",
     notes: Annotated[str, Form()] = "",
+    owner_username: Annotated[str, Form()] = "local",
     upload_to_cloud: Annotated[bool, Form()] = False,
 ) -> dict[str, Any]:
     raw = await file.read()
@@ -186,6 +213,7 @@ async def save_document(
     doc = await store.create_document(
         {
             "id": doc_id,
+            "owner_username": owner_username,
             "title": title or Path(safe_name).stem,
             "filename": safe_name,
             "local_path": str(local_path),
@@ -207,6 +235,7 @@ async def register_cloud_document(payload: RegisterCloudDocumentRequest) -> dict
     doc = await store.create_document(
         {
             "id": doc_id,
+            "owner_username": payload.owner_username,
             "title": payload.title or Path(payload.filename).stem,
             "filename": Path(payload.filename).name,
             "local_path": str(local_path),

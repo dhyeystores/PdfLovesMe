@@ -71,6 +71,7 @@ class _HomeShellState extends State<_HomeShell> {
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     _api.baseUrl = prefs.getString('backend_url') ?? 'https://pdflovesme.dhyey.cc';
+    _api.ownerUsername = prefs.getString('owner_username') ?? 'local';
     if (mounted) setState(() => _ready = true);
   }
 

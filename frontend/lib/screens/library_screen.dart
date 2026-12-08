@@ -1,6 +1,9 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/backend_api.dart';
 import '../services/local_services.dart';
@@ -25,6 +28,7 @@ class LibraryScreenState extends State<LibraryScreen> {
   String? _error;
   List<PdfDocumentItem> _docs = const [];
   List<String> _allTags = const [];
+  bool _bannerDismissed = false;
 
   @override
   void initState() {
@@ -166,6 +170,120 @@ class LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  Future<void> _openSyncProfileDialog() async {
+    final userCtrl = TextEditingController(
+      text: widget.api.ownerUsername == 'local' ? '' : widget.api.ownerUsername,
+    );
+    final pinCtrl = TextEditingController();
+    String? statusMsg;
+    bool busy = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: const Text('Cloud Sync Profile'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Create a unique username & PIN (or enter your existing ones) to access your cloud PDFs on any device.',
+                  style: TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: userCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Unique Username',
+                    hintText: 'e.g. dhyey_pdf',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      tooltip: 'Generate unique username',
+                      icon: const Icon(Icons.casino_outlined),
+                      onPressed: () {
+                        final num = 1000 + Random().nextInt(9000);
+                        userCtrl.text = 'pdf_user_$num';
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: pinCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'PIN (4+ chars: digits, letters, or both)',
+                    hintText: 'e.g. 1234, 482910, abcd, A1b2',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                if (statusMsg != null) ...[
+                  const SizedBox(height: 8),
+                  Text(statusMsg!, style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            if (widget.api.ownerUsername != 'local')
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setString('owner_username', 'local');
+                        widget.api.ownerUsername = 'local';
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        await refresh();
+                      },
+                child: const Text('Use Local'),
+              ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setS(() {
+                        busy = true;
+                        statusMsg = null;
+                      });
+                      try {
+                        final res = await widget.api.setupOrVerifyUser(
+                          userCtrl.text,
+                          pinCtrl.text,
+                        );
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setString('owner_username', res.username.toLowerCase());
+                        widget.api.ownerUsername = res.username.toLowerCase();
+                        if (ctx.mounted) {
+                          Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                res.created
+                                    ? 'Created profile @${res.username}!'
+                                    : 'Synced profile @${res.username}!',
+                              ),
+                            ),
+                          );
+                        }
+                        await refresh();
+                      } catch (e) {
+                        setS(() {
+                          busy = false;
+                          statusMsg = e.toString().replaceFirst('Exception: ', '');
+                        });
+                      }
+                    },
+              child: Text(busy ? 'Syncing...' : 'Save / Sync'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _uploadToCloud(PdfDocumentItem doc) async {
     try {
       final res = await widget.api.uploadDocumentToCloud(doc.id);
@@ -241,13 +359,20 @@ class LibraryScreenState extends State<LibraryScreen> {
         title: const Text('MyPDF Library'),
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: Chip(
+            padding: const EdgeInsets.only(right: 4),
+            child: ActionChip(
               avatar: Icon(
-                _dbMode == 'mongodb_atlas' ? Icons.cloud_done_outlined : Icons.storage_outlined,
+                widget.api.ownerUsername == 'local'
+                    ? Icons.person_outline
+                    : Icons.verified_user_outlined,
                 size: 16,
               ),
-              label: Text(_dbMode == 'mongodb_atlas' ? 'MongoDB Atlas' : 'Local JSON'),
+              label: Text(
+                widget.api.ownerUsername == 'local'
+                    ? 'Set PIN'
+                    : '@${widget.api.ownerUsername}',
+              ),
+              onPressed: _openSyncProfileDialog,
             ),
           ),
           if (widget.onOpenQuickWidget != null)
@@ -286,6 +411,38 @@ class LibraryScreenState extends State<LibraryScreen> {
               ),
             ),
           ),
+          if (widget.api.ownerUsername == 'local' && !_bannerDismissed)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: Card(
+                color: cs.primaryContainer.withValues(alpha: 0.45),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.sync_outlined, size: 20),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          'Set a Username & PIN to sync your cloud PDFs across devices.',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _openSyncProfileDialog,
+                        child: const Text('Set Up'),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 16,
+                        icon: const Icon(Icons.close),
+                        onPressed: () => setState(() => _bannerDismissed = true),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           if (_allTags.isNotEmpty)
             SizedBox(
               height: 44,
